@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.superpowers/
+.worktrees/
+.ipynb_checkpoints/
+.DS_Store
+data/
+artifacts/
+*.parquet
+Untitled.ipynb
+get-pip.py
+webpage to RAG/

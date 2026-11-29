@@ -1,0 +1,1057 @@
+{
+  "metadata": {
+    "titre": "Turfin Data — Insights analytiques issus des études PMU",
+    "description": "Compilation structurée des insights, tableaux contrôlés (par cote, taille de peloton, délai de repos, discipline), mécanismes de marché, méthodologies et limites extraits des 7 pages d'analyse Turfin Data. Complète le fichier plat turfin-data-etudes-synthese.csv (qui ne contient que les totaux bruts).",
+    "source": "Turfin Data (https://turfin.fr/etudes), d'après les programmes, cotes et arrivées officiels du PMU (Turfin n'est pas affilié au PMU).",
+    "licence": {
+      "nom": "Creative Commons BY 4.0",
+      "url": "https://creativecommons.org/licenses/by/4.0/"
+    },
+    "langue": "fr-FR",
+    "date_mise_a_jour_sources": "2026-11-27",
+    "periode_globale_donnees": {
+      "debut": "2024-06-09",
+      "fin": "2026-11-26"
+    },
+    "nombre_etudes": 7,
+    "base_turfin_reference": {
+      "partants": 543648,
+      "courses": 48290,
+      "chevaux": 68045,
+      "hippodromes": 273,
+      "depuis": "2024-06-09"
+    },
+    "note_coherence_csv": "Le fichier turfin-data-etudes-synthese.csv a été calculé le 2026-11-26 (données jusqu'au 2026-11-25), tandis que les pages HTML analysées ont été mises à jour le 2026-11-27 (données jusqu'au 2026-11-26). De légers écarts d'effectifs (quelques dizaines de partants) sont donc normaux.",
+    "avertissement": "Ces études mesurent uniquement des fréquences d'arrivée (victoires et places dans les 3), jamais une rentabilité financière (ROI). Corrélation ne vaut pas causalité."
+  },
+  "synthese_transversale": {
+    "principes_methodologiques_cles": [
+      {
+        "principe": "Les chiffres bruts sont presque toujours trompeurs",
+        "explication": "Comparer des catégories sans contrôler par la cote ou la taille du peloton confond l'effet d'un critère avec la qualité intrinsèque du cheval ou la difficulté de la course (ex. avis positif, œillères, corde au plat, déferrage)."
+      },
+      {
+        "principe": "Le marché PMU intègre vite les signaux positifs publics, mais sous-réagit aux signaux négatifs",
+        "explication": "Les bonnes nouvelles visibles (avis positif de l'entraîneur, déferrage d'un favori) font baisser la cote avant le départ et perdent leur avantage résiduel. À l'inverse, les signaux négatifs (avis négatif, cheval qui remet ses fers) restent insuffisamment sanctionnés par la cote."
+      },
+      {
+        "principe": "Fréquence d'arrivée ne signifie pas rentabilité",
+        "explication": "Gagner plus souvent ne garantit pas un bénéfice : une chute de cote ou un statut de favori s'accompagne de rapports plus faibles, auxquels s'ajoute le prélèvement du pari mutuel."
+      },
+      {
+        "principe": "Corrélation n'est pas causalité",
+        "explication": "Les variables étudiées (ferrure, œillères, avis, mouvement de cote) capturent surtout l'intention de l'entourage, l'état de forme ou l'information des parieurs plutôt qu'un effet mécanique pur."
+      }
+    ],
+    "hierarchie_des_signaux": {
+      "signaux_negatifs_forts_elimination": [
+        {
+          "signal": "Avis négatif de l'entraîneur (trot)",
+          "etude_id": "avis-entraineur",
+          "resume": "Résiste au contrôle par la cote de départ : à plus de 25 de cote, 0,5 % de victoires vs 1,9 % sans avis, et 3,0 % dans les 3 vs 11,8 % (~4 fois moins). Non expliqué par les disqualifications."
+        },
+        {
+          "signal": "Trotteur qui remet ses fers après un déferrage des 4 pieds (trot)",
+          "etude_id": "referre",
+          "resume": "Signal négatif le plus net de toutes les études : 2,8 % de victoires (8,6 % placé) vs 9,5 % déjà ferré (29,5 % placé). Persiste à cote du matin comparable chez les outsiders (0,8 % vs 2,5 %, soit 3,1x moins ; 4,0 % placé vs 14,5 %) et à délai de repos comparable."
+        },
+        {
+          "signal": "Hausse de cote ≥ 30 % entre le matin et le départ (toutes disciplines)",
+          "etude_id": "cote-qui-baisse",
+          "resume": "À cote du matin comparable, divise les chances par ~1,4 à ~2,1 selon la tranche (intermédiaires : 5,3 % vs 11,0 % ; outsiders : 1,4 % vs 3,0 % ; favoris : 21,9 % vs 31,6 %)."
+        }
+      ],
+      "signaux_positifs_forts_renforcement": [
+        {
+          "signal": "Chute de cote ≥ 30 % entre le matin et le départ (toutes disciplines, surtout trot)",
+          "etude_id": "cote-qui-baisse",
+          "resume": "Résiste fortement à cote du matin comparable : intermédiaires 20,4 % vs 11,0 %, outsiders 8,7 % vs 3,0 %, favoris 41,5 % vs 31,6 %. Effet le plus fort au trot (20,7 % vs 10,6 %)."
+        },
+        {
+          "signal": "Déferré des 4 pieds pour la 1re fois chez les outsiders (trot)",
+          "etude_id": "deferre",
+          "resume": "À cote du matin > 15, multiplie les victoires par 2,6 (5,2 % vs 2,0 % ferré). Effet encore présent chez les intermédiaires (15,2 % vs 13,1 %), mais quasi nul chez les favoris."
+        }
+      ],
+      "signaux_contextuels_ou_moderes": [
+        {
+          "signal": "Place à la corde au plat",
+          "etude_id": "corde",
+          "resume": "Effet réel nettement plus faible que les chiffres bruts : quasi nul dans les pelotons moyens (11–14 partants : 8,4 % cordes 1–4 vs 7,8 % cordes 9–12), modéré dans les petits (≤ 10 : 13,5 % vs 9,7 %) et grands pelotons (≥ 15 : 7,1–7,2 % cordes 1–8 vs 5,7–5,8 % cordes 9+)."
+        },
+        {
+          "signal": "Statut de favori",
+          "etude_id": "favori",
+          "resume": "Gagne 35,9 % des courses (67,9 % top 3), mais perd près de 2 fois sur 3. Fiabilité très dépendante de la discipline (trot monté 44,3 %, attelé 40,5 % vs plat 29,5 %), du nombre de partants (43,7 % à ≤ 8 vs 20,2 % à ≥ 16) et de sa cote (60,8 % à < 2 vs 22,2 % à ≥ 5)."
+        },
+        {
+          "signal": "Remise des fers après déferrage partiel (trot)",
+          "etude_id": "referre",
+          "resume": "Signal négatif intermédiaire : 4,7 % de victoires (15,7 % top 3) en brut ; net chez les outsiders (1,1 % vs 2,5 % déjà ferré), mais incohérent/bruité chez les intermédiaires (16,6 % sur N=205)."
+        }
+      ],
+      "faux_signaux_ou_deja_integres_par_le_marche": [
+        {
+          "signal": "Avis positif de l'entraîneur (trot)",
+          "etude_id": "avis-entraineur",
+          "resume": "Illusion d'optique au départ : l'avantage brut (23,6 % vs 9,3 %) et l'avance à la cote du matin (+2,0 pts au-delà de 25) sont absorbés par les mises avant le départ (écart réduit à +0,1 pt à cote de départ > 25)."
+        },
+        {
+          "signal": "Port d'œillères, y compris pour la 1re fois (plat)",
+          "etude_id": "oeilleres",
+          "resume": "N'augmente pas les chances : 7,7 % avec œillères (6,2 % la 1re fois) vs 9,5 % sans. À cote du matin comparable, l'écart est inférieur à 1 point hors favoris (déjà intégré dans le prix). Alerte potentielle chez les favoris (20,5 % vs 28,5 %, mais N=502)."
+        },
+        {
+          "signal": "Déferré des 4 pieds par habitude ou chez les favoris (trot)",
+          "etude_id": "deferre",
+          "resume": "Chez les favoris (cote ≤ 5), D4 1re fois et D4 habitude sont à 36,0 % vs 33,6 % ferré (écart faible). Chez les intermédiaires (5–15), D4 par habitude fait même moins bien que ferré (11,9 % vs 13,1 %)."
+        }
+      ]
+    }
+  },
+  "insights": [
+    {
+      "id": "ins-avis-01",
+      "etude_id": "avis-entraineur",
+      "titre": "L'avis positif de l'entraîneur au trot est déjà intégré dans la cote au départ",
+      "categorie": "efficience_marche",
+      "signal_type": "neutre_priced_in",
+      "force_signal": "faible_a_nul_au_depart",
+      "disciplines": ["trot_attele", "trot_monte"],
+      "usage_pratique": "Ne pas surpondérer un avis positif au moment du départ : le marché a déjà ajusté la cote entre le matin et le départ.",
+      "resume": "En brut, un avis positif gagne 23,6 % du temps contre 9,3 % sans avis, mais sa cote moyenne est de 9,6 contre 25,2. À cote de départ comparable, l'avance disparaît presque totalement (+0,1 point au-delà de 25 de cote).",
+      "detail": "À la cote du matin, l'avis positif conserve encore une avance dans toutes les tranches (ex. 47,5 % vs 36,0 % sous 3 ; 3,9 % vs 1,9 % au-delà de 25). Mais entre le matin et le départ, les parieurs lisent l'avis et font baisser la cote : à cote de départ comparable, l'écart tombe à 51,1 % vs 48,6 % (<3), 27,1 % vs 25,5 % (3–6), 13,7 % vs 12,7 % (6–12), 6,3 % vs 6,2 % (12–25) et 2,0 % vs 1,9 % (>25).",
+      "chiffres_cles": {
+        "n_etude": 136976,
+        "brut_positif_pct": 23.6,
+        "brut_neutre_pct": 9.3,
+        "cote_moyenne_positif": 9.6,
+        "cote_moyenne_neutre": 25.2,
+        "ecart_cote_matin_gt_25_pts": 2.0,
+        "ecart_cote_depart_gt_25_pts": 0.1
+      },
+      "conditions_application": "Trot uniquement (attelé et monté). Comparaison à cote de départ.",
+      "piege_ou_nuance": "À la cote du matin, l'avis positif conserve un écart mesurable avant que le marché n'ajuste les prix.",
+      "mots_cles": ["avis entraîneur", "avis positif", "trot", "efficience du marché", "cote de départ", "cote du matin"],
+      "source_url": "https://turfin.fr/etudes/avis-entraineur"
+    },
+    {
+      "id": "ins-avis-02",
+      "etude_id": "avis-entraineur",
+      "titre": "L'avis négatif de l'entraîneur au trot est un critère d'élimination très fiable",
+      "categorie": "signal_negatif",
+      "signal_type": "negatif",
+      "force_signal": "tres_fort",
+      "disciplines": ["trot_attele", "trot_monte"],
+      "usage_pratique": "Utiliser l'avis négatif comme filtre d'exclusion (critère d'élimination), en particulier sur les chevaux à cote > 12.",
+      "resume": "Contrairement à l'avis positif, l'avis négatif résiste au contrôle par la cote de départ : au-delà de 25 de cote, un cheval déclaré négatif finit dans les 3 seulement 3,0 % du temps contre 11,8 % sans avis (~4 fois moins).",
+      "detail": "Dire du mal de son cheval est rare (8 154 partants contre 17 348 positifs) et socialement coûteux. Le marché sous-réagit : même à cote de départ égale, un cheval à avis négatif gagne 3,3 % vs 6,2 % (cote 12–25) et 0,5 % vs 1,9 % (cote > 25). Le contrôle sur l'ensemble des partants prouve que cet écart n'est pas un artefact lié aux disqualifications ou abandons (22,7 % de « sans arrivée » chez les avis négatifs contre 24,6 % chez les neutres et 21,8 % chez les positifs).",
+      "chiffres_cles": {
+        "n_avis_negatif": 8154,
+        "brut_gagnant_pct": 1.1,
+        "brut_top3_pct": 5.2,
+        "cote_moyenne_negatif": 76.1,
+        "cote_depart_gt_25_gagnant_negatif_pct": 0.5,
+        "cote_depart_gt_25_gagnant_neutre_pct": 1.9,
+        "cote_depart_gt_25_top3_negatif_pct": 3.0,
+        "cote_depart_gt_25_top3_neutre_pct": 11.8,
+        "ratio_reduction_top3_gt_25": 3.93,
+        "sans_arrivee_negatif_pct": 22.7,
+        "sans_arrivee_neutre_pct": 24.6
+      },
+      "conditions_application": "Trot uniquement. Résultat documenté surtout au-delà de 12 de cote (effectifs < 300 dans les tranches de cote plus basses).",
+      "piege_ou_nuance": "Améliore le taux de réussite par élimination, sans prouver une rentabilité automatique ; corrélation et non causalité.",
+      "mots_cles": ["avis entraîneur", "avis négatif", "élimination", "trot", "sous-réaction marché", "disqualification"],
+      "source_url": "https://turfin.fr/etudes/avis-entraineur"
+    },
+    {
+      "id": "ins-corde-01",
+      "etude_id": "corde",
+      "titre": "L'effet apparent de la corde au plat est largement un biais de taille de peloton",
+      "categorie": "biais_statistique",
+      "signal_type": "modere_contextuel",
+      "force_signal": "faible_a_modere",
+      "disciplines": ["plat"],
+      "usage_pratique": "Ne pas sur-pénaliser mécaniquement une corde extérieure au plat, surtout dans les pelotons moyens (11 à 14 partants) où l'écart est presque nul.",
+      "resume": "En brut, la corde 2 gagne 10,7 % contre 5,2 % pour la corde 15, mais les grandes cordes n'existent que dans les grands pelotons. À taille de peloton comparable (11–14 partants), les cordes 1–4 gagnent 8,4 % contre 7,8 % pour les cordes 9–12.",
+      "detail": "Dans les pelotons moyens (11 à 14 partants, moyenne 8,1 %), les cordes 1–4 (8,4 %) et 5–8 (8,4 %) font jeu égal, et les cordes 9–12 (7,8 %) et 13+ (7,5 %) sont à peine en retrait. L'avantage des petites cordes reste toutefois visible dans les petits pelotons (≤ 10 partants : 13,5 % pour cordes 1–4 vs 9,7 % pour cordes 9–12) et les grands pelotons (≥ 15 partants : 7,1 % pour cordes 1–4 et 7,2 % pour cordes 5–8 vs 5,8 % pour 9–12 et 5,7 % pour 13+).",
+      "chiffres_cles": {
+        "n_partants": 76212,
+        "n_courses": 6768,
+        "brut_corde_2_pct": 10.7,
+        "brut_corde_15_pct": 5.2,
+        "petits_pelotons_c1_4_pct": 13.5,
+        "petits_pelotons_c9_12_pct": 9.7,
+        "pelotons_moyens_c1_4_pct": 8.4,
+        "pelotons_moyens_c9_12_pct": 7.8,
+        "grands_pelotons_c1_4_pct": 7.1,
+        "grands_pelotons_c5_8_pct": 7.2,
+        "grands_pelotons_c9_12_pct": 5.8,
+        "grands_pelotons_c13_plus_pct": 5.7
+      },
+      "conditions_application": "Plat uniquement, 21 grands hippodromes français.",
+      "piege_ou_nuance": "Moyenne agrégée : l'effet réel de la corde varie fortement selon la configuration de l'hippodrome et la distance (virage proche du départ vs longue ligne droite).",
+      "mots_cles": ["corde", "plat", "biais taille peloton", "stalles de départ", "grands pelotons"],
+      "source_url": "https://turfin.fr/etudes/corde"
+    },
+    {
+      "id": "ins-corde-02",
+      "etude_id": "corde",
+      "titre": "Au plat, la corde 1 n'est pas la meilleure corde et les cordes 5–8 résistent très bien",
+      "categorie": "nuance_donnees",
+      "signal_type": "contextuel",
+      "force_signal": "modere",
+      "disciplines": ["plat"],
+      "usage_pratique": "Ne pas privilégier la corde 1 sur les cordes 2 à 6, et dans les grands pelotons (≥ 15), traiter les cordes 5–8 au même niveau que les cordes 1–4.",
+      "resume": "En brut, la corde 1 (9,6 % de victoires, 29,4 % top 3) réussit moins bien que les cordes 2 (10,7 %), 3 (10,4 %), 4 (10,2 %) et 6 (10,2 %). Dans les pelotons moyens et grands, les cordes 5–8 font aussi bien voire légèrement mieux que les cordes 1–4.",
+      "detail": "La corde 2 atteint le pic brut (10,7 % gagnant, 31,4 % dans les 3). À taille de peloton comparable, les cordes 5–8 égalent exactement les cordes 1–4 dans les pelotons de 11–14 partants (8,4 % vs 8,4 %) et les dépassent marginalement à 15 partants et plus (7,2 % vs 7,1 %). La cassure apparaît surtout à partir de la corde 9 dans les grands pelotons (passage de 7,2 % à 5,8 %).",
+      "chiffres_cles": {
+        "brut_corde_1_pct": 9.6,
+        "brut_corde_2_pct": 10.7,
+        "brut_corde_7_pct": 9.9,
+        "brut_corde_8_pct": 7.9,
+        "grands_pelotons_c5_8_pct": 7.2,
+        "grands_pelotons_c1_4_pct": 7.1
+      },
+      "conditions_application": "Plat, 21 grands hippodromes français.",
+      "piege_ou_nuance": "Au trot (autostart ou volte), la corde n'est pas comparable et est exclue de l'étude.",
+      "mots_cles": ["corde 1", "corde 2", "cordes 5 à 8", "plat", "grands pelotons"],
+      "source_url": "https://turfin.fr/etudes/corde"
+    },
+    {
+      "id": "ins-cote-01",
+      "etude_id": "cote-qui-baisse",
+      "titre": "Une forte baisse de cote entre le matin et le départ double presque les chances de victoire",
+      "categorie": "signal_marche",
+      "signal_type": "positif",
+      "force_signal": "tres_fort",
+      "disciplines": ["trot", "plat", "obstacle"],
+      "usage_pratique": "Surveiller les baisses de cote ≥ 30 % (et surtout > 50 %) entre le matin et le départ comme indicateur fort de confiance du marché, tout en vérifiant que le rapport final reste attractif.",
+      "resume": "Un cheval dont la cote chute de plus de 50 % gagne 19,9 % du temps (49,0 % top 3), contre 3,0 % (13,2 % top 3) quand elle monte de plus de 50 %. L'effet tient pleinement à cote du matin comparable.",
+      "detail": "La relation est strictement monotone sur les 7 tranches de variation (19,9 % → 17,2 % → 15,1 % → 12,2 % → 9,7 % → 6,1 % → 3,0 %). À cote du matin comparable, une chute ≥ 30 % fait passer la victoire de 31,6 % à 41,5 % chez les favoris (≤ 5), de 11,0 % à 20,4 % chez les intermédiaires (5–15), et de 3,0 % à 8,7 % chez les outsiders (> 15, soit presque x3).",
+      "chiffres_cles": {
+        "n_partants": 166729,
+        "n_courses": 16964,
+        "moyenne_gagnant_pct": 10.0,
+        "chute_gt_50_gagnant_pct": 19.9,
+        "chute_gt_50_top3_pct": 49.0,
+        "hausse_gt_50_gagnant_pct": 3.0,
+        "hausse_gt_50_top3_pct": 13.2,
+        "intermediaires_chute_ge_30_pct": 20.4,
+        "intermediaires_moyenne_pct": 11.0,
+        "outsiders_chute_ge_30_pct": 8.7,
+        "outsiders_moyenne_pct": 3.0
+      },
+      "conditions_application": "Toutes disciplines, 21 grands hippodromes français, cotes > 1 (outliers < -95 % ou > +500 % exclus).",
+      "piege_ou_nuance": "Gagner plus souvent ne veut pas dire rapporter plus : si la cote a chuté, le rapport a chuté avec elle. Par ailleurs, la dernière cote relevée peut précéder de quelques minutes la cote définitive.",
+      "mots_cles": ["cote qui baisse", "drift de cote", "mouvement de cote", "argent intelligent", "favoris", "outsiders"],
+      "source_url": "https://turfin.fr/etudes/cote-qui-baisse"
+    },
+    {
+      "id": "ins-cote-02",
+      "etude_id": "cote-qui-baisse",
+      "titre": "La dérive haussière de la cote (≥ +30 %) est un signal négatif majeur dans toutes les tranches",
+      "categorie": "signal_negatif",
+      "signal_type": "negatif",
+      "force_signal": "fort",
+      "disciplines": ["trot", "plat", "obstacle"],
+      "usage_pratique": "Se méfier fortement d'un cheval délaissé par le marché (hausse ≥ 30 % par rapport au matin), en particulier parmi les chevaux intermédiaires et outsiders.",
+      "resume": "À cote du matin comparable, une hausse ≥ 30 % réduit la fréquence de victoire à 21,9 % (vs 31,6 %) chez les favoris, 5,3 % (vs 11,0 %) chez les intermédiaires et 1,4 % (vs 3,0 %) chez les outsiders.",
+      "detail": "Le contraste entre une chute ≥ 30 % et une hausse ≥ 30 % à cote du matin identique est massif : x1,9 chez les favoris (41,5 % vs 21,9 %), x3,8 chez les intermédiaires (20,4 % vs 5,3 %), et x6,2 chez les outsiders (8,7 % vs 1,4 %).",
+      "chiffres_cles": {
+        "favoris_hausse_ge_30_pct": 21.9,
+        "intermediaires_hausse_ge_30_pct": 5.3,
+        "outsiders_hausse_ge_30_pct": 1.4,
+        "ratio_chute_vs_hausse_intermediaires": 3.85,
+        "ratio_chute_vs_hausse_outsiders": 6.21
+      },
+      "conditions_application": "Toutes disciplines, contrôle par tranche de cote du matin.",
+      "piege_ou_nuance": "La hausse de cote améliore mécaniquement le rapport en cas de victoire ; l'étude ne teste pas le rendement financier.",
+      "mots_cles": ["hausse de cote", "drift haussier", "cheval délaissé", "élimination"],
+      "source_url": "https://turfin.fr/etudes/cote-qui-baisse"
+    },
+    {
+      "id": "ins-cote-03",
+      "etude_id": "cote-qui-baisse",
+      "titre": "L'effet du mouvement de cote est le plus discriminant au trot et le moins marqué en obstacle",
+      "categorie": "comparaison_disciplines",
+      "signal_type": "positif_et_negatif",
+      "force_signal": "fort",
+      "disciplines": ["trot", "plat", "obstacle"],
+      "usage_pratique": "Accorder un poids maximal au mouvement de cote au trot (ratio 5,3x entre chute ≥ 30 % et hausse ≥ 30 %), intermédiaire au plat (4,1x), et plus mesuré en obstacle (2,6x).",
+      "resume": "Une chute de cote ≥ 30 % porte le taux de victoire à 20,7 % au trot (vs 3,9 % si hausse ≥ 30 %), 15,6 % au plat (vs 3,8 %) et 17,1 % en obstacle (vs 6,5 %).",
+      "detail": "Au trot, la chute ≥ 30 % double presque la moyenne de discipline (20,7 % vs 10,6 %) ; au plat elle passe de 8,9 % à 15,6 % (+75 %) ; en obstacle, où la moyenne de base est plus haute (12,4 %) à cause de pelotons souvent plus réduits et d'aléas de saut, le saut à 17,1 % (+38 %) est plus contenu.",
+      "chiffres_cles": {
+        "trot_moy_pct": 10.6,
+        "trot_chute_ge_30_pct": 20.7,
+        "trot_hausse_ge_30_pct": 3.9,
+        "plat_moy_pct": 8.9,
+        "plat_chute_ge_30_pct": 15.6,
+        "plat_hausse_ge_30_pct": 3.8,
+        "obstacle_moy_pct": 12.4,
+        "obstacle_chute_ge_30_pct": 17.1,
+        "obstacle_hausse_ge_30_pct": 6.5
+      },
+      "conditions_application": "21 grands hippodromes français.",
+      "piege_ou_nuance": "Tableau par discipline non croisé simultanément avec la cote du matin.",
+      "mots_cles": ["trot", "plat", "obstacle", "mouvement de cote", "comparaison disciplines"],
+      "source_url": "https://turfin.fr/etudes/cote-qui-baisse"
+    },
+    {
+      "id": "ins-favori-01",
+      "etude_id": "favori",
+      "titre": "Le favori gagne un peu plus d'une course sur trois (35,9 %) et se place deux fois sur trois (67,9 %)",
+      "categorie": "calibration_marche",
+      "signal_type": "reference",
+      "force_signal": "fort",
+      "disciplines": ["trot_attele", "trot_monte", "plat", "haies", "steeple_chase"],
+      "usage_pratique": "Étalonner ses attentes : le favori est le cheval le plus probable, mais il perd près de 2 fois sur 3 ; le 2e favori gagne 19,5 % du temps (les deux premiers favoris cumulent 55,4 % des victoires).",
+      "resume": "Sur 17 164 courses, le favori s'impose dans 35,9 % des cas et finit dans les 3 premiers dans 67,9 % des cas. Les fréquences observées par tranche de cote suivent de près les probabilités implicites (1/cote).",
+      "detail": "La calibration du marché est très cohérente : un favori à moins de 2 gagne 60,8 % du temps (87,8 % top 3), entre 2 et 3 il gagne 42,0 % (76,9 % top 3), entre 3 et 5 il gagne 28,3 % (60,3 % top 3), et à 5 ou plus il gagne 22,2 % (51,2 % top 3).",
+      "chiffres_cles": {
+        "n_courses": 17164,
+        "favori_gagnant_pct": 35.9,
+        "favori_top3_pct": 67.9,
+        "deuxieme_favori_gagnant_pct": 19.5,
+        "favori_cote_lt_2_gagnant_pct": 60.8,
+        "favori_cote_lt_2_top3_pct": 87.8,
+        "favori_cote_2_3_gagnant_pct": 42.0,
+        "favori_cote_3_5_gagnant_pct": 28.3,
+        "favori_cote_ge_5_gagnant_pct": 22.2
+      },
+      "conditions_application": "Courses avec au moins 4 partants cotés sur les 21 grands hippodromes français.",
+      "piege_ou_nuance": "Un favori gagne souvent mais paie peu ; avec le prélèvement du pari mutuel, jouer systématiquement le favori ne garantit aucune rentabilité.",
+      "mots_cles": ["favori", "probabilité implicite", "calibration", "deuxième favori", "podium"],
+      "source_url": "https://turfin.fr/etudes/favori"
+    },
+    {
+      "id": "ins-favori-02",
+      "etude_id": "favori",
+      "titre": "La taille du peloton est le facteur le plus déterminant pour la réussite du favori",
+      "categorie": "structure_course",
+      "signal_type": "contextuel",
+      "force_signal": "tres_fort",
+      "disciplines": ["trot_attele", "trot_monte", "plat", "haies", "steeple_chase"],
+      "usage_pratique": "Dans les courses à 16 partants et plus (souvent des handicaps et Quintés+), ne jamais traiter le favori comme une base sûre : il ne gagne qu'une fois sur cinq et sort du podium plus d'une fois sur deux.",
+      "resume": "Le taux de victoire du favori chute de plus de moitié entre les petits pelotons (43,7 % à ≤ 8 partants, 79,2 % top 3) et les grands pelotons (20,2 % à ≥ 16 partants, 48,5 % top 3).",
+      "detail": "La décroissance est régulière et massive : 43,7 % (≤ 8 partants), 34,8 % (9 à 12), 28,8 % (13 à 15) et 20,2 % (≥ 16 partants). Cet effet combine la dilution mathématique des probabilités et le fait que les courses à 16+ partants sont fréquemment des handicaps conçus pour équilibrer les chances.",
+      "chiffres_cles": {
+        "peloton_le_8_gagnant_pct": 43.7,
+        "peloton_le_8_top3_pct": 79.2,
+        "peloton_9_12_gagnant_pct": 34.8,
+        "peloton_13_15_gagnant_pct": 28.8,
+        "peloton_ge_16_gagnant_pct": 20.2,
+        "peloton_ge_16_top3_pct": 48.5
+      },
+      "conditions_application": "Toutes disciplines, 21 grands hippodromes français.",
+      "piege_ou_nuance": "« Dans les 3 » désigne les 3 premières places quelle que soit la taille du peloton.",
+      "mots_cles": ["taille peloton", "favori", "Quinté+", "handicap", "16 partants"],
+      "source_url": "https://turfin.fr/etudes/favori"
+    },
+    {
+      "id": "ins-favori-03",
+      "etude_id": "favori",
+      "titre": "Les favoris sont nettement plus fiables au trot et en steeple-chase qu'au plat et en haies",
+      "categorie": "comparaison_disciplines",
+      "signal_type": "contextuel",
+      "force_signal": "fort",
+      "disciplines": ["trot_attele", "trot_monte", "plat", "haies", "steeple_chase"],
+      "usage_pratique": "Faire davantage confiance aux favoris en trot monté (44,3 % gagnant, 77,7 % top 3), trot attelé (40,5 %) et steeple-chase (39,4 %) qu'en plat (29,5 %) ou haies (31,0 %).",
+      "resume": "Le favori gagne 44,3 % du temps au trot monté et 40,5 % à l'attelé, contre seulement 29,5 % au plat (où les pelotons sont plus fournis et les handicaps resserrent les valeurs).",
+      "detail": "Le trot offre des hiérarchies plus stables d'une course à l'autre. En obstacle, le steeple-chase se rapproche du trot (39,4 % gagnant, 72,7 % top 3) alors que les haies restent plus ouvertes (31,0 % gagnant, 65,4 % top 3). Le 2e favori reste stable autour de 17,3 % à 20,8 % quelle que soit la discipline.",
+      "chiffres_cles": {
+        "trot_monte_gagnant_pct": 44.3,
+        "trot_monte_top3_pct": 77.7,
+        "trot_attele_gagnant_pct": 40.5,
+        "trot_attele_top3_pct": 72.1,
+        "steeple_chase_gagnant_pct": 39.4,
+        "steeple_chase_top3_pct": 72.7,
+        "haies_gagnant_pct": 31.0,
+        "haies_top3_pct": 65.4,
+        "plat_gagnant_pct": 29.5,
+        "plat_top3_pct": 61.0
+      },
+      "conditions_application": "21 grands hippodromes français.",
+      "piege_ou_nuance": "Une partie de l'écart entre disciplines s'explique aussi par la taille moyenne des pelotons et la part de handicaps.",
+      "mots_cles": ["favori", "trot monté", "trot attelé", "plat", "haies", "steeple-chase"],
+      "source_url": "https://turfin.fr/etudes/favori"
+    },
+    {
+      "id": "ins-favori-04",
+      "etude_id": "favori",
+      "titre": "Le favori au départ est plus précis que le favori du matin (+3,3 points de victoire)",
+      "categorie": "efficience_marche",
+      "signal_type": "positif",
+      "force_signal": "modere",
+      "disciplines": ["trot_attele", "trot_monte", "plat", "haies", "steeple_chase"],
+      "usage_pratique": "Privilégier la cote proche du départ plutôt que celle du matin pour identifier le véritable favori du marché.",
+      "resume": "Le favori à la cote du matin gagne 32,6 % du temps (sur 16 465 courses), contre 35,9 % pour le favori à la dernière cote relevée avant le départ.",
+      "detail": "Entre le matin et le départ, les flux de mises intègrent des informations nouvelles (avis, ferrure, état de forme au rond/échauffement, argent informé) et améliorent la sélection du favori de +3,3 points de pourcentage.",
+      "chiffres_cles": {
+        "favori_matin_gagnant_pct": 32.6,
+        "n_courses_matin": 16465,
+        "favori_depart_gagnant_pct": 35.9,
+        "gain_precision_pts": 3.3
+      },
+      "conditions_application": "Toutes disciplines, 21 grands hippodromes français.",
+      "piege_ou_nuance": "La dernière cote relevée par Turfin peut légèrement précéder la cote définitive officielle dans les courses serrées.",
+      "mots_cles": ["favori du matin", "favori au départ", "efficience du marché", "correction des cotes"],
+      "source_url": "https://turfin.fr/etudes/favori"
+    },
+    {
+      "id": "ins-deferre-01",
+      "etude_id": "deferre",
+      "titre": "Au trot, l'effet du déferrage des 4 pieds pour la 1re fois se concentre surtout chez les outsiders",
+      "categorie": "signal_positif",
+      "signal_type": "positif",
+      "force_signal": "fort_chez_outsiders",
+      "disciplines": ["trot_attele", "trot_monte"],
+      "usage_pratique": "Rechercher en priorité les trotteurs déferrés des 4 pieds pour la 1re fois (par rapport à leur course précédente) parmi les outsiders (> 15) et, dans une moindre mesure, les chevaux intermédiaires (5–15).",
+      "resume": "En brut, un D4 1re fois gagne 13,5 % (37,6 % top 3) contre 8,2 % ferré (25,4 % top 3). À cote du matin comparable, chez les outsiders (> 15), le D4 1re fois multiplie par 2,6 les chances de victoire (5,2 % vs 2,0 % ferré).",
+      "detail": "Chez les chevaux intermédiaires (cote du matin 5 à 15), le D4 1re fois conserve un bonus net (15,2 % vs 13,1 % ferré et 11,9 % D4 habitude). Chez les outsiders (> 15), l'effet est spectaculaire : 5,2 % de victoires en D4 1re fois (N=2 028) contre 3,3 % en D4 habitude, 3,0 % en partiel et 2,0 % ferré.",
+      "chiffres_cles": {
+        "n_partants": 47065,
+        "brut_d4_1re_fois_gagnant_pct": 13.5,
+        "brut_d4_1re_fois_top3_pct": 37.6,
+        "brut_ferre_gagnant_pct": 8.2,
+        "outsiders_d4_1re_fois_pct": 5.2,
+        "outsiders_ferre_pct": 2.0,
+        "multiplicateur_outsiders": 2.6,
+        "intermediaires_d4_1re_fois_pct": 15.2,
+        "intermediaires_ferre_pct": 13.1
+      },
+      "conditions_application": "Trot (attelé et monté), depuis le 2 juillet 2025. « 1re fois » = D4 aujourd'hui alors qu'il ne l'était pas à sa course précédente enregistrée.",
+      "piege_ou_nuance": "Corrélation, pas causalité : on déferre souvent un cheval en forme visé pour un objectif. La ferrure déclarée au programme peut exceptionnellement changer avant le départ.",
+      "mots_cles": ["déferré", "D4", "première fois", "outsiders", "trot", "ferrure"],
+      "source_url": "https://turfin.fr/etudes/deferre"
+    },
+    {
+      "id": "ins-deferre-02",
+      "etude_id": "deferre",
+      "titre": "Chez les favoris et en cas de déferrage habituel, le déferrage n'apporte presque aucun avantage supplémentaire",
+      "categorie": "efficience_marche",
+      "signal_type": "neutre_priced_in",
+      "force_signal": "faible_a_nul",
+      "disciplines": ["trot_attele", "trot_monte"],
+      "usage_pratique": "Ne pas accorder de bonus de déferrage à un favori (cote ≤ 5) ni à un cheval intermédiaire déjà déferré des 4 pieds lors de sa sortie précédente.",
+      "resume": "À cote du matin ≤ 5, un cheval D4 (1re fois ou habitude) gagne 36,0 % contre 33,6 % ferré (écart faible). Chez les intermédiaires (5–15), un cheval D4 par habitude gagne même moins souvent qu'un cheval ferré (11,9 % vs 13,1 %).",
+      "detail": "Les meilleurs trotteurs sont plus fréquemment déferrés : le chiffre brut du D4 par habitude (11,4 % vs 8,2 % ferré) reflète surtout le niveau intrinsèque des chevaux. Une fois la cote contrôlée, l'effet de nouveauté disparaît chez les intermédiaires (11,9 % D4 habitude vs 13,1 % ferré) et le déferrage partiel n'apporte rien chez les favoris (33,5 % vs 33,6 %) ni chez les intermédiaires (12,5 % vs 13,1 %).",
+      "chiffres_cles": {
+        "favoris_ferre_pct": 33.6,
+        "favoris_partiel_pct": 33.5,
+        "favoris_d4_1re_fois_pct": 36.0,
+        "favoris_d4_habitude_pct": 36.0,
+        "intermediaires_d4_habitude_pct": 11.9,
+        "intermediaires_ferre_pct": 13.1,
+        "intermediaires_partiel_pct": 12.5
+      },
+      "conditions_application": "Trot, comparaison à cote du matin comparable.",
+      "piege_ou_nuance": "Chez les outsiders (> 15), le D4 habitude (3,3 %) et le partiel (3,0 %) gardent malgré tout un léger avantage sur le ferré (2,0 %).",
+      "mots_cles": ["D4 habitude", "favoris", "déferrage partiel", "trot", "biais de sélection"],
+      "source_url": "https://turfin.fr/etudes/deferre"
+    },
+    {
+      "id": "ins-referre-01",
+      "etude_id": "referre",
+      "titre": "Un trotteur qui remet ses fers après avoir couru D4 est le signal négatif le plus net des études",
+      "categorie": "signal_negatif",
+      "signal_type": "negatif",
+      "force_signal": "tres_fort",
+      "disciplines": ["trot_attele", "trot_monte"],
+      "usage_pratique": "Écarter en priorité les trotteurs qui remettent les fers après une sortie D4, surtout chez les outsiders où leurs chances de victoire et de podium s'effondrent.",
+      "resume": "Un trotteur qui court ferré alors qu'il était D4 à sa sortie précédente ne gagne que 2,8 % du temps (8,6 % top 3), contre 9,5 % (29,5 % top 3) pour un cheval déjà ferré. Chez les outsiders (> 15), il gagne 3,1 fois moins souvent (0,8 % vs 2,5 %) et se place 3,6 fois moins souvent (4,0 % vs 14,5 %).",
+      "detail": "Même après un déferrage partiel, remettre les fers divise les victoires par deux en brut (4,7 % vs 9,5 %, top 3 à 15,7 % vs 29,5 %) et reste pénalisant chez les outsiders (1,1 % vs 2,5 %). Le signal traduit l'intention de l'entourage : course de préparation, baisse de forme, ou cheval n'ayant pas supporté le déferrage.",
+      "chiffres_cles": {
+        "n_partants": 42156,
+        "brut_referre_apres_d4_gagnant_pct": 2.8,
+        "brut_referre_apres_d4_top3_pct": 8.6,
+        "brut_deja_ferre_gagnant_pct": 9.5,
+        "brut_deja_ferre_top3_pct": 29.5,
+        "brut_referre_apres_partiel_gagnant_pct": 4.7,
+        "outsiders_referre_apres_d4_gagnant_pct": 0.8,
+        "outsiders_deja_ferre_gagnant_pct": 2.5,
+        "ratio_reduction_outsiders_victoire": 3.1,
+        "outsiders_referre_apres_d4_top3_pct": 4.0,
+        "outsiders_deja_ferre_top3_pct": 14.5
+      },
+      "conditions_application": "Trot (attelé et monté), chevaux ayant une course précédente enregistrée dans la base (depuis le 5 juillet 2025). Conclusion robuste surtout chez les outsiders (N=988).",
+      "piege_ou_nuance": "Chez les favoris (cote ≤ 5), l'effectif de chevaux qui remettent les fers après D4 est trop faible (N=34, 14,7 % vs 34,7 %) pour conclure statistiquement. De même chez les intermédiaires (N=140, 9,3 % vs 13,2 %). Signal d'intention, pas causalité mécanique du fer.",
+      "mots_cles": ["remet ses fers", "referré", "D4", "élimination", "trot", "intention entraîneur"],
+      "source_url": "https://turfin.fr/etudes/referre"
+    },
+    {
+      "id": "ins-referre-02",
+      "etude_id": "referre",
+      "titre": "L'effondrement du trotteur qui remet ses fers ne s'explique pas par un retour d'absence (rentrée)",
+      "categorie": "controle_methodologique",
+      "signal_type": "negatif",
+      "force_signal": "fort",
+      "disciplines": ["trot_attele", "trot_monte"],
+      "usage_pratique": "Appliquer la vigilance sur les chevaux qui remettent leurs fers même lorsqu'ils enchaînent les courses à court délai (≤ 21 jours), et redoubler de prudence après > 60 jours d'absence (1,2 % de victoires).",
+      "resume": "À délai de repos égal depuis la course précédente, le cheval qui remet ses fers après D4 gagne 2,5 à 5 fois moins souvent qu'un cheval déjà ferré dans toutes les tranches de repos.",
+      "detail": "Pour un court repos (≤ 21 jours), le cheval referré après D4 gagne 3,8 % (N=450) contre 9,5 % déjà ferré (N=4 706). Entre 22 et 60 jours : 3,3 % (N=429) contre 10,8 % (N=2 964). Au-delà de 60 jours (rentrée) : 1,2 % (N=429) contre 6,1 % (N=1 060). La combinaison longue absence + remise des fers après D4 correspond à un taux de victoire quasi nul.",
+      "chiffres_cles": {
+        "repos_le_21j_referre_d4_pct": 3.8,
+        "repos_le_21j_deja_ferre_pct": 9.5,
+        "repos_22_60j_referre_d4_pct": 3.3,
+        "repos_22_60j_deja_ferre_pct": 10.8,
+        "repos_gt_60j_referre_d4_pct": 1.2,
+        "repos_gt_60j_deja_ferre_pct": 6.1
+      },
+      "conditions_application": "Trot, comparaison à délai de repos comparable.",
+      "piege_ou_nuance": "Une course intermédiaire disputée à l'étranger ou sur un hippodrome non suivi peut fausser la course précédente enregistrée.",
+      "mots_cles": ["délai de repos", "rentrée", "remet ses fers", "trot", "contrôle"],
+      "source_url": "https://turfin.fr/etudes/referre"
+    },
+    {
+      "id": "ins-oeilleres-01",
+      "etude_id": "oeilleres",
+      "titre": "Les œillères au plat (même pour la 1re fois) ne font pas gagner plus souvent — l'information est dans la cote",
+      "categorie": "efficience_marche",
+      "signal_type": "neutre_priced_in",
+      "force_signal": "nul_hors_favoris",
+      "disciplines": ["plat"],
+      "usage_pratique": "Ne pas considérer le port d'œillères (classiques, australiennes, 1re fois ou retirées) comme un critère positif de sélection au plat.",
+      "resume": "En brut, les chevaux avec œillères gagnent moins (7,7 % vs 9,5 % sans ; 6,2 % pour la 1re fois), car on équipe surtout des chevaux qui posent question. À cote du matin comparable, l'écart tombe sous 1 point chez les intermédiaires et les outsiders.",
+      "detail": "Les œillères classiques (8,1 %) et australiennes (7,4 %) donnent des résultats quasi identiques, tout comme les œillères retirées (8,1 %) ou déjà portées (8,3 %). À cote du matin comparable : chez les intermédiaires (5–15), sans œillères = 10,1 %, avec = 9,2 %, 1re fois = 8,5 % ; chez les outsiders (> 15), sans = 3,1 %, avec = 3,0 %, 1re fois = 2,7 %. Le marché intègre déjà cet équipement.",
+      "chiffres_cles": {
+        "n_partants": 27653,
+        "brut_sans_oeilleres_pct": 9.5,
+        "brut_avec_oeilleres_pct": 7.7,
+        "brut_1re_fois_pct": 6.2,
+        "brut_classiques_pct": 8.1,
+        "brut_australiennes_pct": 7.4,
+        "brut_retirees_pct": 8.1,
+        "intermediaires_sans_pct": 10.1,
+        "intermediaires_avec_pct": 9.2,
+        "intermediaires_1re_fois_pct": 8.5,
+        "outsiders_sans_pct": 3.1,
+        "outsiders_avec_pct": 3.0,
+        "outsiders_1re_fois_pct": 2.7
+      },
+      "conditions_application": "Plat uniquement, 21 grands hippodromes français, données depuis le 2 janvier 2026.",
+      "piege_ou_nuance": "L'étude ne dit pas ce qu'aurait fait le même cheval sans œillères (causalité individuelle), mais montre qu'en moyenne statistique le signal est déjà absorbé par la cote.",
+      "mots_cles": ["œillères", "œillères australiennes", "première fois", "plat", "efficience du marché"],
+      "source_url": "https://turfin.fr/etudes/oeilleres"
+    },
+    {
+      "id": "ins-oeilleres-02",
+      "etude_id": "oeilleres",
+      "titre": "Point de vigilance : les favoris équipés d'œillères au plat sous-performent nettement (effectif encore limité)",
+      "categorie": "signal_faible_a_surveiller",
+      "signal_type": "negatif_a_confirmer",
+      "force_signal": "modere_prudence",
+      "disciplines": ["plat"],
+      "usage_pratique": "Rester prudent face à un favori de plat (cote du matin ≤ 5) qui porte des œillères, en particulier pour la première fois, sans en faire encore une règle absolue faute d'un historique suffisamment long.",
+      "resume": "Chez les favoris au plat (cote du matin ≤ 5), les chevaux avec œillères gagnent 20,5 % du temps contre 28,5 % sans œillères (-8 points), et seulement 16,7 % lorsqu'ils les portent pour la 1re fois.",
+      "detail": "C'est la seule tranche de cote où un écart substantiel subsiste après contrôle par la cote du matin. Toutefois, les effectifs restent modestes (502 favoris avec œillères et seulement 66 pour une 1re fois) car le suivi n'a commencé que le 2 janvier 2026 : résultat à interpréter avec prudence.",
+      "chiffres_cles": {
+        "favoris_sans_oeilleres_pct": 28.5,
+        "favoris_sans_oeilleres_n": 2467,
+        "favoris_avec_oeilleres_pct": 20.5,
+        "favoris_avec_oeilleres_n": 502,
+        "favoris_1re_fois_pct": 16.7,
+        "favoris_1re_fois_n": 66,
+        "ecart_favoris_avec_vs_sans_pts": -8.0
+      },
+      "conditions_application": "Plat, favoris à cote du matin ≤ 5.",
+      "piege_ou_nuance": "Petit échantillon (surtout N=66 pour la 1re fois) sur une période plus courte que les autres études (depuis janvier 2026).",
+      "mots_cles": ["œillères", "favoris", "plat", "sous-performance", "petit échantillon"],
+      "source_url": "https://turfin.fr/etudes/oeilleres"
+    }
+  ],
+  "etudes": [
+    {
+      "id": "avis-entraineur",
+      "url": "https://turfin.fr/etudes/avis-entraineur",
+      "fichier_source": "L'avis de l'entraîneur prédit-il l'arrivée _ Étude sur 136 976 partants · Turfin.html",
+      "titre": "L'avis de l'entraîneur prédit-il l'arrivée ?",
+      "disciplines": ["trot_attele", "trot_monte"],
+      "perimetre": "Trot uniquement (programmes officiels PMU ; 177 159 partants attelé et 27 941 monté au total avant filtre sur arrivée connue).",
+      "echantillon": {
+        "n": 136976,
+        "unite": "partants",
+        "note_controle_complet": 205277
+      },
+      "periode": {
+        "debut": "2024-06-09",
+        "fin": "2026-11-26"
+      },
+      "date_publication": "2026-11-25",
+      "date_mise_a_jour": "2026-11-27",
+      "verdict_en_une_phrase": "L'avis positif ne dit rien que la cote de départ ne dise déjà (écart de 0,1 pt au-delà de 25) ; l'avis négatif, lui, résiste et divise par environ 4 les chances de finir dans les trois (critère d'élimination).",
+      "explication_mecanisme": "Un avis positif est lu par tous les parieurs : la cote baisse entre le matin et le départ et absorbe le gain d'information. À l'inverse, un avis négatif est rare et coûteux socialement, et le marché y sous-réagit.",
+      "tableaux_controles": {
+        "brut_avec_cote_moyenne": [
+          {"avis": "Avis positif", "n": 17348, "gagnant_pct": 23.6, "dans_les_3_pct": 53.5, "cote_moyenne": 9.6},
+          {"avis": "Aucun avis (neutre)", "n": 111474, "gagnant_pct": 9.3, "dans_les_3_pct": 29.9, "cote_moyenne": 25.2},
+          {"avis": "Avis négatif", "n": 8154, "gagnant_pct": 1.1, "dans_les_3_pct": 5.2, "cote_moyenne": 76.1}
+        ],
+        "a_cote_du_matin_comparable_gagnant_pct": [
+          {"tranche_cote": "Moins de 3", "positif_pct": 47.5, "positif_n": 3244, "neutre_pct": 36.0, "neutre_n": 4417, "negatif_pct": null, "negatif_n": null},
+          {"tranche_cote": "3 à 6", "positif_pct": 29.5, "positif_n": 4730, "neutre_pct": 24.9, "neutre_n": 11207, "negatif_pct": null, "negatif_n": null},
+          {"tranche_cote": "6 à 12", "positif_pct": 16.9, "positif_n": 5015, "neutre_pct": 13.3, "neutre_n": 23307, "negatif_pct": null, "negatif_n": null},
+          {"tranche_cote": "12 à 25", "positif_pct": 8.6, "positif_n": 3213, "neutre_pct": 6.2, "neutre_n": 34355, "negatif_pct": 3.7, "negatif_n": 748},
+          {"tranche_cote": "Plus de 25", "positif_pct": 3.9, "positif_n": 1146, "neutre_pct": 1.9, "neutre_n": 38188, "negatif_pct": 0.3, "negatif_n": 7006}
+        ],
+        "a_cote_de_depart_comparable_gagnant_pct": [
+          {"tranche_cote": "Moins de 3", "positif_pct": 51.1, "positif_n": 3625, "neutre_pct": 48.6, "neutre_n": 4054, "negatif_pct": null, "negatif_n": null},
+          {"tranche_cote": "3 à 6", "positif_pct": 27.1, "positif_n": 6035, "neutre_pct": 25.5, "neutre_n": 14138, "negatif_pct": null, "negatif_n": null},
+          {"tranche_cote": "6 à 12", "positif_pct": 13.7, "positif_n": 4795, "neutre_pct": 12.7, "neutre_n": 24139, "negatif_pct": null, "negatif_n": null},
+          {"tranche_cote": "12 à 25", "positif_pct": 6.3, "positif_n": 2648, "neutre_pct": 6.2, "neutre_n": 29335, "negatif_pct": 3.3, "negatif_n": 609},
+          {"tranche_cote": "Plus de 25", "positif_pct": 2.0, "positif_n": 1258, "neutre_pct": 1.9, "neutre_n": 55120, "negatif_pct": 0.5, "negatif_n": 8370}
+        ],
+        "controle_taux_sans_arrivee_tous_partants": [
+          {"avis": "Avis positif", "n": 23516, "sans_arrivee_pct": 21.8},
+          {"avis": "Aucun avis (neutre)", "n": 169466, "sans_arrivee_pct": 24.6},
+          {"avis": "Avis négatif", "n": 12295, "sans_arrivee_pct": 22.7}
+        ],
+        "chiffre_complementaire_texte": {
+          "description": "Taux dans les 3 premiers à cote de départ > 25",
+          "avis_negatif_top3_pct": 3.0,
+          "sans_avis_top3_pct": 11.8
+        }
+      },
+      "methodologie": [
+        "Programmes officiels du PMU (avis déclaré avant la course) et arrivées officielles.",
+        "Échantillon principal : 136 976 partants de trot dont l'arrivée est connue.",
+        "Cote du matin = première cote publiée ; cote de départ = dernière cote relevée avant le départ (non égale au rapport définitif PMU).",
+        "Seuil de publication : au moins 300 partants par case (cases < 300 indiquées null).",
+        "Contrôle spécifique sur les chevaux disqualifiés, arrêtés ou non-partants pour exclure un biais de sélection."
+      ],
+      "limites": [
+        "Mesure des fréquences d'arrivée, jamais une rentabilité.",
+        "Statistiques générales sur les courses, pas des résultats de pronostics.",
+        "Corrélation, pas causalité.",
+        "Avis négatifs rares dans les tranches de cote basse : l'essentiel du résultat porte sur les cotes > 12."
+      ],
+      "faq": [
+        {
+          "question": "Faut-il jouer un cheval dont l'entraîneur a donné un avis positif ?",
+          "reponse": "L'avis positif n'apporte rien de plus que la cote. À cote de départ comparable, l'écart tombe à 0,1 point au-delà de 25 de cote (contre 2,0 points à la cote du matin) : le marché l'a déjà intégré."
+        },
+        {
+          "question": "Un avis négatif de l'entraîneur est-il un signal fiable ?",
+          "reponse": "Oui, c'est le signal le plus net de l'étude et il résiste à la cote : à cote de départ > 25, 3,0 % de podium contre 11,8 % sans avis (~4 fois moins). Critère d'élimination, pas de sélection."
+        }
+      ],
+      "citation": "Selon une étude Turfin portant sur 136 976 partants de trot, l'avis positif d'un entraîneur n'apporte presque rien à cote de départ comparable (0,1 point d'écart au-delà de 25), alors qu'un avis négatif divise par environ 4 les chances de finir dans les trois. Source : turfin.fr/etudes/avis-entraineur"
+    },
+    {
+      "id": "corde",
+      "url": "https://turfin.fr/etudes/corde",
+      "fichier_source": "La corde au plat _ étude sur 76 212 partants · Turfin.html",
+      "titre": "La corde change-t-elle vraiment les chances au plat ?",
+      "disciplines": ["plat"],
+      "perimetre": "Plat uniquement, 21 grands hippodromes français.",
+      "echantillon": {
+        "n": 76212,
+        "unite": "partants",
+        "courses": 6768
+      },
+      "periode": {
+        "debut": "2024-06-09",
+        "fin": "2026-11-26"
+      },
+      "date_publication": "2026-09-14",
+      "date_mise_a_jour": "2026-11-27",
+      "verdict_en_une_phrase": "Un peu, mais beaucoup moins que ne le laissent croire les chiffres bruts : à taille de peloton comparable (11–14 partants), l'écart entre cordes 1–4 (8,4 %) et 9–12 (7,8 %) est presque nul.",
+      "explication_mecanisme": "Les numéros de corde élevés (12 à 16) n'existent que dans les grands pelotons où chaque partant a mathématiquement moins de chances de gagner. Contrôler par la taille du peloton fait fondre l'essentiel de l'écart brut.",
+      "tableaux_controles": {
+        "a_taille_de_peloton_comparable_gagnant_pct": [
+          {
+            "peloton": "Petits pelotons (≤ 10 partants)",
+            "moyenne_pct": 12.5,
+            "cordes_1_4_pct": 13.5, "cordes_1_4_n": 11084,
+            "cordes_5_8_pct": 12.1, "cordes_5_8_n": 9626,
+            "cordes_9_12_pct": 9.7, "cordes_9_12_n": 2370,
+            "cordes_13_plus_pct": null, "cordes_13_plus_n": null
+          },
+          {
+            "peloton": "Pelotons moyens (11 à 14)",
+            "moyenne_pct": 8.1,
+            "cordes_1_4_pct": 8.4, "cordes_1_4_n": 8692,
+            "cordes_5_8_pct": 8.4, "cordes_5_8_n": 8697,
+            "cordes_9_12_pct": 7.8, "cordes_9_12_n": 8224,
+            "cordes_13_plus_pct": 7.5, "cordes_13_plus_n": 2179
+          },
+          {
+            "peloton": "Grands pelotons (15 et plus)",
+            "moyenne_pct": 6.5,
+            "cordes_1_4_pct": 7.1, "cordes_1_4_n": 6378,
+            "cordes_5_8_pct": 7.2, "cordes_5_8_n": 6391,
+            "cordes_9_12_pct": 5.8, "cordes_9_12_n": 6369,
+            "cordes_13_plus_pct": 5.7, "cordes_13_plus_n": 6189
+          }
+        ],
+        "brut_tous_partants_reference": {
+          "n": 76212,
+          "gagnant_pct": 8.9,
+          "dans_les_3_pct": 26.7,
+          "meilleure_corde_brute": {"corde": 2, "n": 6551, "gagnant_pct": 10.7, "dans_les_3_pct": 31.4},
+          "corde_1_brute": {"corde": 1, "n": 6532, "gagnant_pct": 9.6, "dans_les_3_pct": 29.4},
+          "pire_corde_brute": {"corde": 15, "n": 1763, "gagnant_pct": 5.2, "dans_les_3_pct": 17.2}
+        }
+      },
+      "methodologie": [
+        "Programmes et arrivées officiels PMU sur 21 grands hippodromes français.",
+        "Place à la corde publiée par le PMU au départ ; taille du peloton = nombre de partants de la course.",
+        "Seuil d'affichage : ≥ 300 partants pour le tableau par corde, ≥ 200 partants par case pour le tableau par taille de peloton."
+      ],
+      "limites": [
+        "Mesure des fréquences d'arrivée, pas une rentabilité.",
+        "L'effet varie selon la piste et la distance (virage proche du départ vs longue ligne droite).",
+        "Plat uniquement (non comparable au trot en autostart ou volte).",
+        "Grands hippodromes français uniquement."
+      ],
+      "faq": [],
+      "citation": "Selon une étude Turfin portant sur 76 212 partants de plat (2024–2026), l'avantage des petites cordes est bien plus faible qu'il n'y paraît : à peloton de même taille (11 à 14 partants), les cordes 1 à 4 gagnent 8,4 % du temps, contre 7,8 % pour les cordes 9 à 12. Source : turfin.fr/etudes/corde"
+    },
+    {
+      "id": "cote-qui-baisse",
+      "url": "https://turfin.fr/etudes/cote-qui-baisse",
+      "fichier_source": "La cote qui baisse _ étude sur 166 729 partants · Turfin.html",
+      "titre": "Un cheval dont la cote baisse gagne-t-il plus souvent ?",
+      "disciplines": ["trot", "plat", "obstacle"],
+      "perimetre": "Toutes disciplines, 21 grands hippodromes français.",
+      "echantillon": {
+        "n": 166729,
+        "unite": "partants",
+        "courses": 16964
+      },
+      "periode": {
+        "debut": "2024-06-09",
+        "fin": "2026-11-26"
+      },
+      "date_publication": "2026-09-11",
+      "date_mise_a_jour": "2026-11-27",
+      "verdict_en_une_phrase": "Oui, nettement : une chute de cote > 50 % correspond à 19,9 % de victoires contre 3,0 % en cas de hausse > 50 %, et l'effet résiste fortement à cote du matin comparable (ex. intermédiaires : 20,4 % vs 11,0 %).",
+      "explication_mecanisme": "Le mouvement de cote entre le matin et le départ agrège l'argent des parieurs informés et les nouvelles de dernière minute. La baisse ne fait pas gagner le cheval, elle reflète une réévaluation collective à la hausse de ses chances.",
+      "tableaux_controles": {
+        "a_cote_du_matin_comparable_gagnant_pct": [
+          {
+            "categorie_cote_matin": "Favoris (≤ 5)",
+            "moyenne_pct": 31.6,
+            "chute_ge_30_pct": 41.5, "chute_ge_30_n": 1585,
+            "hausse_ge_30_pct": 21.9, "hausse_ge_30_n": 4691
+          },
+          {
+            "categorie_cote_matin": "Chevaux intermédiaires (5 à 15)",
+            "moyenne_pct": 11.0,
+            "chute_ge_30_pct": 20.4, "chute_ge_30_n": 11572,
+            "hausse_ge_30_pct": 5.3, "hausse_ge_30_n": 17556
+          },
+          {
+            "categorie_cote_matin": "Outsiders (> 15)",
+            "moyenne_pct": 3.0,
+            "chute_ge_30_pct": 8.7, "chute_ge_30_n": 7239,
+            "hausse_ge_30_pct": 1.4, "hausse_ge_30_n": 39809
+          }
+        ],
+        "par_discipline_gagnant_pct": [
+          {"discipline": "Trot", "moyenne_pct": 10.6, "chute_ge_30_pct": 20.7, "hausse_ge_30_pct": 3.9},
+          {"discipline": "Plat", "moyenne_pct": 8.9, "chute_ge_30_pct": 15.6, "hausse_ge_30_pct": 3.8},
+          {"discipline": "Obstacle", "moyenne_pct": 12.4, "chute_ge_30_pct": 17.1, "hausse_ge_30_pct": 6.5}
+        ],
+        "brut_tous_partants_reference": {
+          "n": 166729,
+          "gagnant_pct": 10.0,
+          "dans_les_3_pct": 29.7
+        }
+      },
+      "methodologie": [
+        "Formule : (dernière cote relevée − cote du matin) ÷ cote du matin.",
+        "Filtres : cotes > 1 ; valeurs aberrantes écartées (baisse > 95 % ou hausse > 500 %).",
+        "21 grands hippodromes français, données du 9 juin 2024 au 26 novembre 2026."
+      ],
+      "limites": [
+        "Gagner plus souvent ne veut pas dire rapporter plus : la chute de cote réduit mécaniquement le rapport.",
+        "Corrélation, pas causalité.",
+        "La dernière cote relevée peut précéder de quelques minutes la cote définitive au départ.",
+        "Grands hippodromes français uniquement."
+      ],
+      "faq": [],
+      "citation": "Selon une étude Turfin portant sur 166 729 partants PMU (2024–2026), un cheval dont la cote chute de plus de 50 % entre le matin et le départ gagne 19,9 % du temps, contre 3,0 % quand elle monte de plus de 50 %. Source : turfin.fr/etudes/cote-qui-baisse"
+    },
+    {
+      "id": "favori",
+      "url": "https://turfin.fr/etudes/favori",
+      "fichier_source": "Le favori gagne-t-il vraiment _ Étude sur 17 164 courses · Turfin.html",
+      "titre": "Le favori gagne-t-il vraiment ?",
+      "disciplines": ["trot_attele", "trot_monte", "plat", "haies", "steeple_chase"],
+      "perimetre": "21 grands hippodromes français, courses avec au moins 4 partants cotés.",
+      "echantillon": {
+        "n": 17164,
+        "unite": "courses"
+      },
+      "periode": {
+        "debut": "2024-06-09",
+        "fin": "2026-11-26"
+      },
+      "date_publication": "2026-09-17",
+      "date_mise_a_jour": "2026-11-27",
+      "verdict_en_une_phrase": "Oui, plus que tout autre cheval (35,9 % de victoires, 67,9 % dans les 3), mais il perd presque deux fois sur trois et sa réussite varie de 43,7 % (≤ 8 partants) à 20,2 % (≥ 16 partants).",
+      "explication_mecanisme": "Le marché évalue bien la probabilité de victoire du favori (proche de 1/cote). Sa fiabilité est plus élevée au trot (valeurs plus stables) et dans les petits pelotons, et bien moindre dans les grands handicaps de plat.",
+      "tableaux_controles": {
+        "par_discipline": [
+          {"discipline": "Trot attelé", "courses": 7060, "favori_gagnant_pct": 40.5, "favori_top3_pct": 72.1, "deuxieme_favori_gagnant_pct": 20.8},
+          {"discipline": "Trot monté", "courses": 1509, "favori_gagnant_pct": 44.3, "favori_top3_pct": 77.7, "deuxieme_favori_gagnant_pct": 20.3},
+          {"discipline": "Plat", "courses": 6759, "favori_gagnant_pct": 29.5, "favori_top3_pct": 61.0, "deuxieme_favori_gagnant_pct": 18.1},
+          {"discipline": "Haies", "courses": 1094, "favori_gagnant_pct": 31.0, "favori_top3_pct": 65.4, "deuxieme_favori_gagnant_pct": 19.6},
+          {"discipline": "Steeple-chase", "courses": 677, "favori_gagnant_pct": 39.4, "favori_top3_pct": 72.7, "deuxieme_favori_gagnant_pct": 17.3},
+          {"discipline": "Toutes disciplines", "courses": 17164, "favori_gagnant_pct": 35.9, "favori_top3_pct": 67.9, "deuxieme_favori_gagnant_pct": 19.5}
+        ],
+        "par_taille_de_peloton": [
+          {"peloton": "8 partants ou moins", "courses": 5699, "favori_gagnant_pct": 43.7, "favori_top3_pct": 79.2},
+          {"peloton": "9 à 12 partants", "courses": 7451, "favori_gagnant_pct": 34.8, "favori_top3_pct": 66.3},
+          {"peloton": "13 à 15 partants", "courses": 3078, "favori_gagnant_pct": 28.8, "favori_top3_pct": 56.7},
+          {"peloton": "16 partants et plus", "courses": 936, "favori_gagnant_pct": 20.2, "favori_top3_pct": 48.5}
+        ],
+        "par_cote_du_favori": [
+          {"tranche_cote": "Moins de 2", "courses": 2079, "gagnant_pct": 60.8, "top3_pct": 87.8},
+          {"tranche_cote": "Entre 2 et 3", "courses": 5425, "gagnant_pct": 42.0, "top3_pct": 76.9},
+          {"tranche_cote": "Entre 3 et 5", "courses": 7819, "gagnant_pct": 28.3, "top3_pct": 60.3},
+          {"tranche_cote": "5 et plus", "courses": 1841, "gagnant_pct": 22.2, "top3_pct": 51.2}
+        ],
+        "matin_vs_depart": {
+          "favori_matin_courses": 16465,
+          "favori_matin_gagnant_pct": 32.6,
+          "favori_depart_courses": 17164,
+          "favori_depart_gagnant_pct": 35.9
+        }
+      },
+      "methodologie": [
+        "Favori = partant à la plus petite cote à la dernière cote relevée avant le départ (à défaut, cote du matin).",
+        "2e favori = partant suivant dans l'ordre des cotes.",
+        "« Dans les 3 » = arrivée 1er, 2e ou 3e quelle que soit la taille du peloton.",
+        "Courses d'au moins 4 partants cotés sur les 21 grands hippodromes français."
+      ],
+      "limites": [
+        "Un favori gagne souvent mais paie peu ; le pari mutuel prélève sa part sur chaque mise.",
+        "Statistiques générales sur les courses, pas des résultats de pronostics.",
+        "La dernière cote relevée peut différer de la cote finale officielle dans les courses serrées.",
+        "Hippodromes de province et courses étrangères exclus."
+      ],
+      "faq": [
+        {
+          "question": "Combien de fois le favori gagne-t-il une course PMU ?",
+          "reponse": "Sur 17 164 courses sur les grands hippodromes français, le favori gagne 35,9 % du temps et finit dans les 3 premiers 67,9 % du temps."
+        },
+        {
+          "question": "Le favori gagne-t-il plus souvent au trot ou au plat ?",
+          "reponse": "Au trot : 40,5 % à l'attelé (44,3 % au monté) contre 29,5 % au plat, où les pelotons sont plus fournis et les handicaps resserrent les chances."
+        }
+      ],
+      "citation": "Selon une étude Turfin portant sur 17 164 courses disputées sur les grands hippodromes français, le favori gagne 35,9 % du temps et termine dans les trois premiers 67,9 % du temps. Source : turfin.fr/etudes/favori"
+    },
+    {
+      "id": "deferre",
+      "url": "https://turfin.fr/etudes/deferre",
+      "fichier_source": "Le trotteur déferré _ étude sur 47 065 partants · Turfin.html",
+      "titre": "Un trotteur déferré gagne-t-il plus souvent ?",
+      "disciplines": ["trot_attele", "trot_monte"],
+      "perimetre": "Trot (attelé et monté), grands hippodromes français.",
+      "echantillon": {
+        "n": 47065,
+        "unite": "partants"
+      },
+      "periode": {
+        "debut": "2025-07-02",
+        "fin": "2026-11-26"
+      },
+      "date_publication": "2026-09-16",
+      "date_mise_a_jour": "2026-11-27",
+      "verdict_en_une_phrase": "Oui, mais surtout la première fois (13,5 % vs 8,2 % ferré) ; à cote du matin comparable, l'effet se concentre chez les outsiders (5,2 % vs 2,0 %, soit x2,6) et devient faible chez les favoris (36,0 % vs 33,6 %).",
+      "explication_mecanisme": "Les bons chevaux étant plus souvent déferrés, le brut confond ferrure et qualité. À cote égale, le déferrage des 4 pieds pour la 1re fois agit surtout comme un signal d'objectif sur les outsiders et intermédiaires.",
+      "tableaux_controles": {
+        "a_cote_du_matin_comparable_gagnant_pct": [
+          {
+            "categorie_cote_matin": "Favoris (≤ 5)",
+            "ferre_pct": 33.6, "ferre_n": 1385,
+            "partiel_pct": 33.5, "partiel_n": 1740,
+            "d4_1re_fois_pct": 36.0, "d4_1re_fois_n": 622,
+            "d4_habitude_pct": 36.0, "d4_habitude_n": 1779
+          },
+          {
+            "categorie_cote_matin": "Chevaux intermédiaires (5 à 15)",
+            "ferre_pct": 13.1, "ferre_n": 3189,
+            "partiel_pct": 12.5, "partiel_n": 4940,
+            "d4_1re_fois_pct": 15.2, "d4_1re_fois_n": 1648,
+            "d4_habitude_pct": 11.9, "d4_habitude_n": 5069
+          },
+          {
+            "categorie_cote_matin": "Outsiders (> 15)",
+            "ferre_pct": 2.0, "ferre_n": 7593,
+            "partiel_pct": 3.0, "partiel_n": 6568,
+            "d4_1re_fois_pct": 5.2, "d4_1re_fois_n": 2028,
+            "d4_habitude_pct": 3.3, "d4_habitude_n": 5636
+          }
+        ],
+        "brut_tous_partants_reference": {
+          "n": 47065,
+          "gagnant_pct": 10.4,
+          "dans_les_3_pct": 31.2
+        }
+      },
+      "methodologie": [
+        "Ferrure déclarée au programme officiel PMU.",
+        "« Pour la 1re fois » = D4 aujourd'hui alors qu'il ne l'était pas à sa course précédente enregistrée (chevaux sans course précédente connue écartés des deux lignes D4).",
+        "« Partiel » = déferré des antérieurs ou postérieurs seulement, ou protégé."
+      ],
+      "limites": [
+        "Mesure des fréquences d'arrivée, jamais une rentabilité.",
+        "Corrélation, pas causalité : on déferre un cheval en forme sur un objectif.",
+        "Historique plus court : ferrure enregistrée depuis le 2 juillet 2025 uniquement.",
+        "La ferrure déclarée au programme peut changer jusqu'au départ."
+      ],
+      "faq": [],
+      "citation": "Selon une étude Turfin portant sur 47 065 partants de trot, un cheval déferré des 4 pieds pour la première fois gagne 13,5 % du temps, contre 8,2 % pour un cheval ferré. Source : turfin.fr/etudes/deferre"
+    },
+    {
+      "id": "referre",
+      "url": "https://turfin.fr/etudes/referre",
+      "fichier_source": "Le trotteur qui remet ses fers _ étude sur 42 156 partants · Turfin.html",
+      "titre": "Un trotteur qui remet ses fers gagne-t-il moins souvent ?",
+      "disciplines": ["trot_attele", "trot_monte"],
+      "perimetre": "Trot (attelé et monté), grands hippodromes français, partants avec course précédente enregistrée.",
+      "echantillon": {
+        "n": 42156,
+        "unite": "partants"
+      },
+      "periode": {
+        "debut": "2025-07-05",
+        "fin": "2026-11-26"
+      },
+      "date_publication": "2026-10-02",
+      "date_mise_a_jour": "2026-11-27",
+      "verdict_en_une_phrase": "Oui, nettement : un trotteur qui remet ses fers après D4 gagne 2,8 % du temps (8,6 % top 3) contre 9,5 % déjà ferré (29,5 % top 3), et l'écart tient à cote du matin comparable (outsiders : 0,8 % vs 2,5 %) comme à délai de repos comparable.",
+      "explication_mecanisme": "Le signal est dans l'intention de l'entourage, pas dans le fer lui-même : remettre les fers accompagne souvent une course de préparation, une baisse de forme ou un cheval qui n'a pas supporté le déferrage.",
+      "tableaux_controles": {
+        "a_cote_du_matin_comparable_gagnant_pct": [
+          {
+            "categorie_cote_matin": "Favoris (≤ 5)",
+            "deja_ferre_pct": 34.7, "deja_ferre_n": 1030,
+            "fers_remis_apres_partiel_pct": 19.7, "fers_remis_apres_partiel_n": 66,
+            "fers_remis_apres_d4_pct": 14.7, "fers_remis_apres_d4_n": 34,
+            "deferre_pct": 35.3, "deferre_n": 4012,
+            "note": "Effectifs trop faibles chez les favoris referrés (N=34 après D4) pour conclure."
+          },
+          {
+            "categorie_cote_matin": "Chevaux intermédiaires (5 à 15)",
+            "deja_ferre_pct": 13.2, "deja_ferre_n": 2306,
+            "fers_remis_apres_partiel_pct": 16.6, "fers_remis_apres_partiel_n": 205,
+            "fers_remis_apres_d4_pct": 9.3, "fers_remis_apres_d4_n": 140,
+            "deferre_pct": 12.7, "deferre_n": 11324
+          },
+          {
+            "categorie_cote_matin": "Outsiders (> 15)",
+            "deja_ferre_pct": 2.5, "deja_ferre_n": 4482,
+            "fers_remis_apres_partiel_pct": 1.1, "fers_remis_apres_partiel_n": 846,
+            "fers_remis_apres_d4_pct": 0.8, "fers_remis_apres_d4_n": 988,
+            "deferre_pct": 3.5, "deferre_n": 13811
+          }
+        ],
+        "a_delai_de_repos_comparable_gagnant_pct": [
+          {"delai": "Court repos (≤ 21 jours)", "deja_ferre_pct": 9.5, "deja_ferre_n": 4706, "fers_remis_apres_d4_pct": 3.8, "fers_remis_apres_d4_n": 450},
+          {"delai": "22 à 60 jours", "deja_ferre_pct": 10.8, "deja_ferre_n": 2964, "fers_remis_apres_d4_pct": 3.3, "fers_remis_apres_d4_n": 429},
+          {"delai": "Plus de 60 jours", "deja_ferre_pct": 6.1, "deja_ferre_n": 1060, "fers_remis_apres_d4_pct": 1.2, "fers_remis_apres_d4_n": 429}
+        ],
+        "chiffre_complementaire_texte": {
+          "description": "Taux dans les 3 premiers chez les outsiders (cote du matin > 15)",
+          "fers_remis_apres_d4_top3_pct": 4.0,
+          "deja_ferre_top3_pct": 14.5
+        },
+        "brut_tous_partants_reference": {
+          "n": 42156,
+          "gagnant_pct": 10.5,
+          "dans_les_3_pct": 31.6
+        }
+      },
+      "methodologie": [
+        "Partants de trot avec arrivée connue ET course précédente enregistrée dans la base Turfin.",
+        "« Remet ses fers » = ferré des 4 aujourd'hui alors qu'il courait D4 ou déferré partiellement à sa course précédente enregistrée.",
+        "Groupe témoin : « Déjà ferré » (ferré aujourd'hui et à la course précédente).",
+        "Double contrôle séparé : cote du matin (3 niveaux) et délai depuis la course précédente (3 tranches)."
+      ],
+      "limites": [
+        "Ne mesure pas la rentabilité (à grosse cote, un cheval qui gagne rarement peut rapporter gros).",
+        "Corrélation, pas causalité : c'est l'intention de l'entourage qui porte le signal.",
+        "Une course intermédiaire à l'étranger ou sur un hippodrome non suivi peut fausser la course précédente connue.",
+        "Historique débutant le 5 juillet 2025 ; effectifs trop faibles chez les favoris referrés.",
+        "La ferrure déclarée au programme peut changer jusqu'au départ."
+      ],
+      "faq": [],
+      "citation": "Selon une étude Turfin portant sur 42 156 partants de trot, un cheval qui remet ses fers après avoir couru déferré des 4 pieds gagne 2,8 % du temps, contre 9,5 % pour un cheval déjà ferré. L'écart subsiste à cote du matin et à délai de repos comparables. Source : turfin.fr/etudes/referre"
+    },
+    {
+      "id": "oeilleres",
+      "url": "https://turfin.fr/etudes/oeilleres",
+      "fichier_source": "Les œillères aident-elles à gagner _ Étude sur 27 653 partants · Turfin.html",
+      "titre": "Les œillères aident-elles un cheval à gagner ?",
+      "disciplines": ["plat"],
+      "perimetre": "Plat uniquement, 21 grands hippodromes français (trot exclu car non déclaré, obstacle écarté faute d'effectif).",
+      "echantillon": {
+        "n": 27653,
+        "unite": "partants"
+      },
+      "periode": {
+        "debut": "2026-01-02",
+        "fin": "2026-11-26"
+      },
+      "date_publication": "2026-09-17",
+      "date_mise_a_jour": "2026-11-27",
+      "verdict_en_une_phrase": "Non : les œillères ne font pas gagner plus souvent (7,7 % avec vs 9,5 % sans ; 6,2 % pour la 1re fois), et à cote du matin comparable l'écart est inférieur à 1 point hors favoris — l'information est déjà dans le prix.",
+      "explication_mecanisme": "Les œillères servent à corriger un manque d'application ou de concentration : on équipe rarement un cheval qui enchaîne les victoires. Le marché en tient déjà compte dans la cote.",
+      "tableaux_controles": {
+        "a_cote_du_matin_comparable_gagnant_pct": [
+          {
+            "categorie_cote_matin": "Favoris (≤ 5)",
+            "sans_oeilleres_pct": 28.5, "sans_oeilleres_n": 2467,
+            "avec_oeilleres_pct": 20.5, "avec_oeilleres_n": 502,
+            "oeilleres_1re_fois_pct": 16.7, "oeilleres_1re_fois_n": 66,
+            "note": "Écart marqué mais effectifs modestes (surtout N=66 pour 1re fois) : à interpréter avec prudence."
+          },
+          {
+            "categorie_cote_matin": "Chevaux intermédiaires (5 à 15)",
+            "sans_oeilleres_pct": 10.1, "sans_oeilleres_n": 10186,
+            "avec_oeilleres_pct": 9.2, "avec_oeilleres_n": 3416,
+            "oeilleres_1re_fois_pct": 8.5, "oeilleres_1re_fois_n": 590
+          },
+          {
+            "categorie_cote_matin": "Outsiders (> 15)",
+            "sans_oeilleres_pct": 3.1, "sans_oeilleres_n": 8451,
+            "avec_oeilleres_pct": 3.0, "avec_oeilleres_n": 2532,
+            "oeilleres_1re_fois_pct": 2.7, "oeilleres_1re_fois_n": 558
+          }
+        ],
+        "brut_tous_partants_reference": {
+          "n": 27653,
+          "gagnant_pct": 9.0,
+          "dans_les_3_pct": 27.1
+        }
+      },
+      "methodologie": [
+        "Port d'œillères déclaré aux programmes officiels PMU et arrivées officielles.",
+        "« 1re fois », « déjà portées » et « retirées » comparés à la course précédente enregistrée.",
+        "Plat uniquement (trot sans déclaration, obstacle exclu faute d'effectif)."
+      ],
+      "limites": [
+        "Mesure des fréquences d'arrivée, jamais une rentabilité.",
+        "Statistiques générales sur les courses, pas des résultats de pronostics.",
+        "Corrélation, pas causalité (ne dit pas ce qu'aurait fait le même cheval sans ses œillères).",
+        "Échantillon plus court (depuis le 2 janvier 2026) ; faibles effectifs en « 1re fois » chez les favoris."
+      ],
+      "faq": [
+        {
+          "question": "Un cheval avec des œillères gagne-t-il plus souvent ?",
+          "reponse": "Non : 7,7 % avec œillères contre 9,5 % sans. À cote du matin comparable, l'écart fond à 9,2 % contre 10,1 % chez les intermédiaires et 3,0 % contre 3,1 % chez les outsiders."
+        },
+        {
+          "question": "Les œillères pour la première fois sont-elles un bon signal ?",
+          "reponse": "Pas en moyenne : 6,2 % de victoires sur 1 222 cas (contre 9,0 % de moyenne globale), et moins d'un point d'écart à cote comparable chez les intermédiaires et outsiders."
+        }
+      ],
+      "citation": "Selon une étude Turfin portant sur 27 653 partants de plat, un cheval équipé d'œillères gagne 7,7 % du temps contre 9,5 % sans ; à cote du matin comparable, l'écart est inférieur à un point hors favoris. Source : turfin.fr/etudes/oeilleres"
+    }
+  ]
+}

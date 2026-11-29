@@ -1,0 +1,6 @@
+URL : https://online.turfinfo.api.pmu.fr/rest/client/61/
+
+Programme du jour	/programme/27112026	Toutes les réunions, hippodromes, courses, horaires, allocations et statut Quinté+.
+Détail d'une course	/programme/27112026/R1/C1	Distance, corde, discipline, conditions, cotes probables et rapports.
+Partants & infos chevaux	/programme/27112026/R1/C1/participants	Numéro, nom, âge/sexe, musique, gains, driver/jockey, entraîneur, ferrure, œillères, poids, cotes en direct.
+Performances passées	/programme/27112026/R1/C1/performances-detaillees/pretty	Historique détaillé des dernières courses de chaque partant (temps, réduction kilométrique, hippodrome).
