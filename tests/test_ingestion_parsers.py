@@ -1,0 +1,367 @@
+"""Unit tests for PMUOnlineClient and PMU JSON parsers."""
+
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from core.ingestion.parsers import (
+    parse_participants,
+    parse_performances_detaillees,
+    parse_programme,
+    parse_rapports_definitifs,
+)
+from core.ingestion.pmu_client import PMUOnlineClient
+
+
+def test_parse_programme_filters_fra_attele_and_plat_only():
+    raw = {
+        "programme": {
+            "reunions": [
+                {
+                    "pays": {"code": "FRA"},
+                    "numOfficiel": 1,
+                    "hippodrome": {"libelleCourt": "VINCENNES"},
+                    "courses": [
+                        {
+                            "numOrdre": 1,
+                            "discipline": "ATTELE",
+                            "statut": "FIN_COURSE",
+                            "distance": 2700,
+                            "corde": "CORDE_GAUCHE",
+                            "nombreDeclaresPartants": 14,
+                            "montantPrix": 50000,
+                            "paris": [{"typePari": "E_QUINTE_PLUS"}],
+                        },
+                        {
+                            "numOrdre": 2,
+                            "discipline": "MONTE",
+                            "statut": "FIN_COURSE",
+                            "distance": 2700,
+                            "nombreDeclaresPartants": 10,
+                        },
+                        {
+                            "numOrdre": 3,
+                            "discipline": "PLAT",
+                            "statut": "FIN_COURSE",
+                            "distance": 1600,
+                            "nombreDeclaresPartants": 12,
+                            "paris": [{"typePari": "E_PICK5"}],
+                        },
+                    ],
+                },
+                {
+                    "pays": {"code": "USA"},
+                    "numOfficiel": 2,
+                    "courses": [
+                        {"numOrdre": 1, "discipline": "PLAT", "statut": "FIN_COURSE"}
+                    ],
+                },
+            ]
+        }
+    }
+    races = parse_programme(raw, "2026-11-15", finished_only=True)
+    assert [r["discipline"] for r in races] == ["ATTELE", "PLAT"]
+    assert races[0]["race_id"] == "2026-11-15_R1_C1"
+    assert races[0]["is_quinte"] is True and races[0]["is_pick5"] is False
+    assert races[1]["race_id"] == "2026-11-15_R1_C3"
+    assert races[1]["is_pick5"] is True
+
+
+def test_parse_programme_finished_only_false_keeps_upcoming_races():
+    raw = {
+        "programme": {
+            "reunions": [
+                {
+                    "pays": {"code": "FRA"},
+                    "numOfficiel": 1,
+                    "hippodrome": {"libelleCourt": "CHANTILLY"},
+                    "courses": [
+                        {
+                            "numOrdre": 1,
+                            "discipline": "PLAT",
+                            "statut": "PROGRAMMEE",
+                            "distance": 1600,
+                            "nombreDeclaresPartants": 10,
+                            "montantPrix": 30000,
+                        },
+                        {
+                            "numOrdre": 2,
+                            "discipline": "PLAT",
+                            "statut": "FIN_COURSE",
+                            "distance": 2000,
+                            "nombreDeclaresPartants": 8,
+                            "montantPrix": 25000,
+                        },
+                    ],
+                }
+            ]
+        }
+    }
+    assert len(parse_programme(raw, "2026-11-29", finished_only=True)) == 1
+    assert len(parse_programme(raw, "2026-11-29", finished_only=False)) == 2
+
+
+def test_parse_participants_excludes_non_partants_and_recounts_field():
+    race_meta = {
+        "race_id": "2026-11-15_R1_C1",
+        "date": "2026-11-15",
+        "discipline": "ATTELE",
+        "distance": 2700,
+        "hippodrome": "VINCENNES",
+        "corde": "CORDE_GAUCHE",
+        "allocation": 50000,
+        "surface": "SABLE",
+        "terrain": "BON",
+        "is_quinte": True,
+        "is_pick5": False,
+    }
+    raw = {
+        "participants": [
+            {
+                "numPmu": 1,
+                "nom": "A",
+                "age": 5,
+                "sexe": "MALES",
+                "driver": "E. RAFFIN",
+                "entraineur": "J.M. BAZIRE",
+                "musique": "1a2a",
+                "deferre": "DEFERRE_QUATRE",
+                "oeilleres": "SANS_OEILLERES",
+                "avisEntraineur": "POSITIF",
+                "handicapDistance": 2700,
+                "handicapPoids": None,
+                "handicapValeur": None,
+                "placeCorde": None,
+                "gainsParticipant": {"gainsCarriere": 120000, "gainsAnneeEnCours": 40000},
+                "nombreCourses": 20,
+                "nombreVictoires": 6,
+                "nombrePlaces": 12,
+                "statut": "PARTANT",
+                "dernierRapportReference": {"rapport": 3.5},
+                "dernierRapportDirect": {"rapport": 2.9},
+                "ordreArrivee": 1,
+                "incident": None,
+            },
+            {
+                "numPmu": 2,
+                "nom": "B",
+                "statut": "NON_PARTANT",
+                "dernierRapportReference": {"rapport": 5.0},
+            },
+            {
+                "numPmu": 3,
+                "nom": "C",
+                "jockey": "M. BARZALONA",
+                "handicapValeur": 36.5,
+                "placeCorde": 4,
+                "statut": "PARTANT",
+                "dernierRapportReference": {"rapport": 8.0},
+                "dernierRapportDirect": {"rapport": 9.5},
+                "ordreArrivee": 2,
+            },
+        ]
+    }
+    rows = parse_participants(raw, race_meta)
+    assert [r["num_pmu"] for r in rows] == [1, 3]
+    assert all(r["nb_partants_effectifs"] == 2 for r in rows)
+    assert rows[0]["race_id"] == "2026-11-15_R1_C1"
+    assert rows[0]["hippodrome"] == "VINCENNES"
+    assert rows[0]["surface"] == "SABLE"
+    assert rows[0]["terrain"] == "BON"
+    assert rows[0]["is_quinte"] is True
+    assert rows[0]["driver_jockey"] == "E. RAFFIN"
+    assert rows[0]["gains_carriere"] == 120000
+    assert rows[0]["cote_matin"] == 3.5
+    assert rows[0]["cote_live"] == 2.9
+    assert rows[1]["driver_jockey"] == "M. BARZALONA"
+    assert rows[1]["valeur_handicap"] == 36.5
+    assert rows[1]["place_corde"] == 4
+
+
+def test_parse_performances_detaillees_handles_none_or_debutant():
+    assert parse_performances_detaillees(None, "2026-11-15_R1_C1") == []
+    assert parse_performances_detaillees({}, "2026-11-15_R1_C1") == []
+    raw = {"participants": [{"numPmu": 7, "coursesCourues": []}]}
+    assert parse_performances_detaillees(raw, "2026-11-15_R1_C1") == []
+
+
+def test_parse_performances_detaillees_extracts_past_races():
+    raw = {
+        "participants": [
+            {
+                "numPmu": 4,
+                "coursesCourues": [
+                    {
+                        "date": 1762041600000,
+                        "hippodrome": "VINCENNES",
+                        "discipline": "ATTELE",
+                        "distance": 2700,
+                        "allocation": 45000,
+                        "participants": [
+                            {
+                                "sonNumPmu": True,
+                                "numPmu": 4,
+                                "deferre": "DEFERRE_QUATRE",
+                                "oeilleres": "SANS_OEILLERES",
+                                "handicapPoids": None,
+                                "place": {"place": 1},
+                                "reductionKilometrique": 72800,
+                            }
+                        ],
+                        "typePiste": "CENDREE",
+                        "etatTerrain": "BON",
+                    },
+                    {
+                        "date": "2026-10-15",
+                        "hippodrome": {"libelleCourt": "ENGHIEN"},
+                        "discipline": "ATTELE",
+                        "distance": 2150,
+                        "montantPrix": 32000,
+                        "deferre": "FERRE",
+                        "placeArrivee": 3,
+                        "reductionKilometrique": "1'13\"5",
+                        "surface": "SABLE",
+                        "terrain": "SOUPLE",
+                    },
+                ],
+            }
+        ]
+    }
+    rows = parse_performances_detaillees(raw, "2026-11-15_R1_C1")
+    assert len(rows) == 2
+    assert rows[0]["race_id"] == "2026-11-15_R1_C1"
+    assert rows[0]["num_pmu"] == 4
+    assert rows[0]["perf_idx"] == 0
+    assert rows[0]["hippodrome"] == "VINCENNES"
+    assert rows[0]["deferre"] == "DEFERRE_QUATRE"
+    assert rows[0]["place_arrivee"] == 1
+    assert rows[0]["reduction_km_sec"] == pytest.approx(72.8)
+    assert rows[1]["perf_idx"] == 1
+    assert rows[1]["date_perf"] == "2026-10-15"
+    assert rows[1]["hippodrome"] == "ENGHIEN"
+    assert rows[1]["place_arrivee"] == 3
+    assert rows[1]["reduction_km_sec"] == pytest.approx(73.5)
+
+
+def test_parse_rapports_definitifs_extracts_quinte_bonuses_and_dead_heats():
+    raw = [
+        {
+            "typePari": "E_SIMPLE_GAGNANT",
+            "miseBase": 100,
+            "rapports": [{"combinaison": [4], "dividendePourUnEuro": 420}],
+        },
+        {
+            "typePari": "E_SIMPLE_PLACE",
+            "miseBase": 100,
+            "rapports": [
+                {"combinaison": [4], "dividendePourUnEuro": 170},
+                {"combinaison": [7], "dividendePourUnEuro": 230},
+            ],
+        },
+        {
+            "typePari": "E_QUINTE_PLUS",
+            "miseBase": 200,
+            "rapports": [
+                {"libelle": "Ordre", "combinaison": [4, 7, 11, 2, 9], "dividendePourUnEuro": 1200000},
+                {"libelle": "Désordre", "combinaison": [4, 7, 11, 2, 9], "dividendePourUnEuro": 18500},
+                {"libelle": "Bonus 4sur5", "combinaison": [4, 7, 11, 2, 9], "dividendePourUnEuro": 620},
+                {"libelle": "Bonus 3", "combinaison": [4, 7, 11], "dividendePourUnEuro": 310},
+            ],
+        },
+        {
+            "typePari": "E_PICK5",
+            "miseBase": 100,
+            "rapports": [{"combinaison": [4, 7, 11, 2, 9], "dividendePourUnEuro": 42000}],
+        },
+    ]
+    payouts = parse_rapports_definitifs(raw, "2026-11-15_R1_C1")
+    ranks = {(p["bet_type"], p["rank_label"]) for p in payouts}
+    assert ("E_QUINTE_PLUS", "ORDRE") in ranks
+    assert ("E_QUINTE_PLUS", "DESORDRE") in ranks
+    assert ("E_QUINTE_PLUS", "BONUS_4SUR5") in ranks
+    assert ("E_QUINTE_PLUS", "BONUS_3") in ranks
+    assert ("SUPER_PICK_5", "WIN") in ranks
+    sg = next(p for p in payouts if p["bet_type"] == "E_SIMPLE_GAGNANT")
+    assert sg["payout_per_base_eur"] == 4.2
+    # Quinte+ has miseBase=200 (2 EUR), dividendePourUnEuro=620 centimes -> 12.4 EUR per base stake
+    b45 = next(
+        p for p in payouts if p["bet_type"] == "E_QUINTE_PLUS" and p["rank_label"] == "BONUS_4SUR5"
+    )
+    assert b45["payout_per_base_eur"] == pytest.approx(12.4)
+    # Dead-heat / multiple winning combinations preserved
+    sp = [p for p in payouts if p["bet_type"] == "E_SIMPLE_PLACE"]
+    assert len(sp) == 2
+
+
+def test_parse_rapports_definitifs_prefers_dividende_pour_une_mise_de_base():
+    raw = [
+        {
+            "typePari": "E_QUINTE_PLUS",
+            "miseBase": 200,
+            "rapports": [
+                {
+                    "libelle": "Bonus 3",
+                    "combinaison": [1, 2, 3],
+                    "dividendePourUnEuro": 310,
+                    "dividendePourUneMiseDeBase": 620,
+                }
+            ],
+        }
+    ]
+    payouts = parse_rapports_definitifs(raw, "2026-11-15_R1_C1")
+    assert len(payouts) == 1
+    assert payouts[0]["payout_per_base_eur"] == pytest.approx(6.2)
+
+
+def test_client_caches_historical_and_logs_live_snapshot(tmp_path: Path):
+    session = MagicMock()
+    resp = MagicMock(status_code=200)
+    resp.json.return_value = {"participants": [{"numPmu": 1, "statut": "PARTANT"}]}
+    session.get.return_value = resp
+    client = PMUOnlineClient(
+        cache_dir=tmp_path / "cache",
+        snapshot_dir=tmp_path / "snaps",
+        sleep_range=(0.0, 0.0),
+        session=session,
+    )
+    _ = client.get_participants("29112026", 1, 1, use_cache=True)
+    _ = client.get_participants("29112026", 1, 1, use_cache=True)
+    assert session.get.call_count == 1
+    _ = client.get_participants("29112026", 1, 1, use_cache=False, save_snapshot=True)
+    assert session.get.call_count == 2
+    assert len(list((tmp_path / "snaps").glob("29112026_R1_C1_*.json"))) == 1
+
+
+def test_client_handles_404_and_retries_on_transient_errors(tmp_path: Path):
+    session = MagicMock()
+    resp_404 = MagicMock(status_code=404)
+    resp_429 = MagicMock(status_code=429)
+    resp_200 = MagicMock(status_code=200)
+    resp_200.json.return_value = {"ok": True}
+    session.get.side_effect = [resp_404, resp_429, resp_200]
+
+    client = PMUOnlineClient(
+        cache_dir=tmp_path / "cache",
+        snapshot_dir=tmp_path / "snaps",
+        sleep_range=(0.0, 0.0),
+        session=session,
+    )
+    assert client.get_performances_detaillees("29112026", 1, 1, use_cache=False) is None
+    res = client.get_programme("29112026", use_cache=False)
+    assert res == {"ok": True}
+    assert session.get.call_count == 3
+
+
+def test_client_returns_none_when_retries_exhausted(tmp_path: Path):
+    session = MagicMock()
+    session.get.return_value = MagicMock(status_code=503)
+    client = PMUOnlineClient(
+        cache_dir=tmp_path / "cache",
+        snapshot_dir=tmp_path / "snaps",
+        sleep_range=(0.0, 0.0),
+        session=session,
+        max_retries=2,
+    )
+    assert client.get_course("29112026", 1, 1, use_cache=False) is None
+    assert session.get.call_count == 3
