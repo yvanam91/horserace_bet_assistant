@@ -102,9 +102,12 @@ def _build_discipline_features(
     discipline: str,
     df_common: pd.DataFrame,
     past_perfs_df: pd.DataFrame | None,
+    history_df: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, list[str], dict[str, str]]:
     if discipline == "ATTELE":
-        df_feat, feat_cols = build_attele_features(df_common, past_perfs_df)
+        df_feat, feat_cols = build_attele_features(
+            df_common, past_perfs_df, history_df=history_df
+        )
         return df_feat, feat_cols, dict(FEATURE_GROUPS_ATTELE)
     if discipline == "PLAT":
         df_feat, feat_cols = build_plat_features(df_common, past_perfs_df)
@@ -576,7 +579,9 @@ def run_train_and_backtest(
         ].copy()
 
         df_t12_disc, feat_cols, feat_groups = _build_discipline_features(disc, c_t12_disc, pp_t12)
-        df_t3_disc, _, _ = _build_discipline_features(disc, c_t3_disc, pp_t3)
+        df_t3_disc, _, _ = _build_discipline_features(
+            disc, c_t3_disc, pp_t3, history_df=c_t12_disc
+        )
 
         df_t1_disc = df_t12_disc.loc[
             (df_t12_disc["date"] >= t1_start) & (df_t12_disc["date"] <= t1_end)

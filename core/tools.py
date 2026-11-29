@@ -542,7 +542,7 @@ def analyze_race(
 
     common_df = build_common_features(participants_df, past_perfs_df, history_df=history_df)
     if discipline == "ATTELE":
-        feat_df, _ = build_attele_features(common_df, past_perfs_df)
+        feat_df, _ = build_attele_features(common_df, past_perfs_df, history_df=history_df)
     else:
         feat_df, _ = build_plat_features(common_df, past_perfs_df)
 

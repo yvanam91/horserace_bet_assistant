@@ -146,8 +146,85 @@ def _normalize_avis(value: Any) -> str:
     return "NEUTRE"
 
 
+def _lookup_prior_deferre_from_history(
+    out: pd.DataFrame, history_df: pd.DataFrame | None
+) -> tuple[list[Any], list[bool]]:
+    """Strictly point-in-time (`date < race_date`) prior shoeing lookup by horse name."""
+    n = len(out)
+    if n == 0 or "nom" not in out.columns or "date" not in out.columns:
+        return [None] * n, [False] * n
+
+    frames: list[pd.DataFrame] = []
+    if history_df is not None and not history_df.empty and {"nom", "date"}.issubset(history_df.columns):
+        hist_sub = history_df[["nom", "date"]].copy()
+        hist_sub["deferre"] = history_df["deferre"] if "deferre" in history_df.columns else None
+        if "discipline" in history_df.columns:
+            hist_sub = hist_sub.loc[
+                history_df["discipline"].astype(str).str.upper() == "ATTELE"
+            ]
+        frames.append(hist_sub)
+
+    cur_sub = out[["nom", "date"]].copy()
+    cur_sub["deferre"] = out["deferre"] if "deferre" in out.columns else None
+    frames.append(cur_sub)
+
+    hist_all = pd.concat(frames, ignore_index=True)
+    hist_all["_horse_key"] = _string_series(hist_all, "nom").str.strip().str.upper()
+    hist_all["_dt"] = pd.to_datetime(hist_all["date"], errors="coerce")
+    hist_all = hist_all.loc[
+        (hist_all["_horse_key"] != "") & hist_all["_dt"].notna()
+    ].copy()
+    if hist_all.empty:
+        return [None] * n, [False] * n
+
+    # One record per (horse, day); keep last entry on that day, sorted ascending by date
+    hist_daily = (
+        hist_all.sort_values(["_dt", "_horse_key"], kind="mergesort")
+        .drop_duplicates(subset=["_horse_key", "_dt"], keep="last")
+        .reset_index(drop=True)
+    )
+    hist_daily["_hist_found"] = True
+
+    left = pd.DataFrame(
+        {
+            "_row_pos": np.arange(n, dtype=int),
+            "_horse_key": _string_series(out, "nom").str.strip().str.upper().to_numpy(),
+            "_dt": pd.to_datetime(out["date"], errors="coerce").to_numpy(),
+        }
+    )
+    valid_mask = (left["_horse_key"] != "") & left["_dt"].notna()
+    prev_vals: list[Any] = [None] * n
+    found_flags: list[bool] = [False] * n
+    if not valid_mask.any():
+        return prev_vals, found_flags
+
+    left_valid = left.loc[valid_mask].sort_values("_dt", kind="mergesort")
+    right_sorted = hist_daily[["_horse_key", "_dt", "deferre", "_hist_found"]].sort_values(
+        "_dt", kind="mergesort"
+    )
+    merged = pd.merge_asof(
+        left_valid,
+        right_sorted,
+        on="_dt",
+        by="_horse_key",
+        direction="backward",
+        allow_exact_matches=False,
+    )
+    for pos, def_val, h_found in zip(
+        merged["_row_pos"].tolist(),
+        merged["deferre"].tolist(),
+        merged["_hist_found"].tolist(),
+    ):
+        if h_found is True:
+            prev_vals[int(pos)] = def_val
+            found_flags[int(pos)] = True
+    return prev_vals, found_flags
+
+
 def build_attele_features(
-    df: pd.DataFrame, past_perfs_df: pd.DataFrame | None
+    df: pd.DataFrame,
+    past_perfs_df: pd.DataFrame | None,
+    history_df: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, list[str]]:
     """Enrich common features with ATTELE-specific features and return Stage 1 feature list."""
     out = df.copy()
@@ -166,7 +243,12 @@ def build_attele_features(
     pp = _prepare_point_in_time_past_perfs(out, past_perfs_df)
 
     # 1. Shoeing state & transition vs immediately preceding race (perf_idx == 0)
+    # Real PMU performances-detaillees/pretty omits `deferre`, so fall back to strictly
+    # prior (`date < race_date`) historical participant records when `pp["deferre"]` is absent.
+    hist_prev_vals, hist_found = _lookup_prior_deferre_from_history(out, history_df)
+
     if not pp.empty and "deferre" in pp.columns:
+        pp_has_any_deferre = bool(pp["deferre"].notna().any())
         prev_def = (
             pp.drop_duplicates(subset=["race_id", "num_pmu"], keep="first")[
                 ["race_id", "num_pmu", "deferre"]
@@ -178,17 +260,25 @@ def build_attele_features(
             prev_def, on=["race_id", "num_pmu"], how="left"
         )
         has_prior_perf = merged_def["_has_prior_perf"].notna().tolist()
-        prev_states = [
-            _classify_deferre(val, treat_missing_as_ferre=True)
-            if has_prior
-            else "INCONNU"
-            for val, has_prior in zip(
-                merged_def["_prev_deferre"].tolist(), has_prior_perf
-            )
-        ]
+        pp_prev_vals = merged_def["_prev_deferre"].tolist()
     else:
+        pp_has_any_deferre = False
         has_prior_perf = [False] * len(out)
-        prev_states = ["INCONNU"] * len(out)
+        pp_prev_vals = [None] * len(out)
+
+    prev_states: list[str] = []
+    for pp_val, has_pp, h_val, has_h in zip(
+        pp_prev_vals, has_prior_perf, hist_prev_vals, hist_found
+    ):
+        pp_cls = _classify_deferre(pp_val, treat_missing_as_ferre=False)
+        if pp_cls != "INCONNU":
+            prev_states.append(pp_cls)
+        elif has_h:
+            prev_states.append(_classify_deferre(h_val, treat_missing_as_ferre=True))
+        elif has_pp and pp_has_any_deferre:
+            prev_states.append("FERRE")
+        else:
+            prev_states.append("INCONNU")
 
     nb_courses = _numeric_series(out, "nb_courses_courues").fillna(0.0).tolist()
     curr_raw = (
@@ -198,9 +288,11 @@ def build_attele_features(
     )
     curr_states = [
         _classify_deferre(
-            val, treat_missing_as_ferre=(has_prior or courses > 0.0)
+            val, treat_missing_as_ferre=(has_prior or has_h or courses > 0.0)
         )
-        for val, has_prior, courses in zip(curr_raw, has_prior_perf, nb_courses)
+        for val, has_prior, has_h, courses in zip(
+            curr_raw, has_prior_perf, hist_found, nb_courses
+        )
     ]
     out["deferre_state"] = curr_states
     out["deferre_state_code"] = [

@@ -300,12 +300,15 @@ def build_plat_features(
     surf_raw = (
         out["surface"].tolist() if "surface" in out.columns else [None] * len(out)
     )
-    surf_norm = [_normalize_surface(v) for v in surf_raw]
-    out["is_psf"] = [1.0 if s == "PSF" else 0.0 for s in surf_norm]
-
     terr_raw = (
         out["terrain"].tolist() if "terrain" in out.columns else [None] * len(out)
     )
+    surf_norm = [
+        "PSF" if ("PSF" in _ascii_upper(t) or _normalize_surface(s) == "PSF") else _normalize_surface(s)
+        for s, t in zip(surf_raw, terr_raw)
+    ]
+    out["is_psf"] = [1.0 if s == "PSF" else 0.0 for s in surf_norm]
+
     terr_norm = [_normalize_terrain(v) for v in terr_raw]
     out["terrain_souplesse"] = [
         _TERRAIN_SOUPLESSE.get(t, np.nan) for t in terr_norm

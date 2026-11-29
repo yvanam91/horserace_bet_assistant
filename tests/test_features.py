@@ -1259,3 +1259,43 @@ def test_attele_detects_autostart_when_mode_depart_none_and_categorie_particular
     assert r_volte["autostart_seconde_ligne"] == 0.0
 
 
+def test_attele_prev_deferre_historical_fallback_and_three_r_typo():
+    # Real PMU past_perfs omits deferre (100% None); prior race in history_df supplies it strictly (< date)
+    history = pd.DataFrame([
+        {"race_id": "2026-10-01_R1_C1", "date": "2026-10-01", "discipline": "ATTELE", "nom": "JAGUAR", "deferre": "DEFERRE_ANTERIEURS_POSTERIEURS"},
+        {"race_id": "2026-10-05_R1_C1", "date": "2026-10-05", "discipline": "ATTELE", "nom": "IDOLE", "deferre": None},  # shod on PMU
+    ])
+    today = pd.DataFrame([
+        # JAGUAR ran D4 on Oct 1 -> now shod (None) => REFERRE_APRES_D4
+        {"race_id": "2026-11-27_R1_C1", "date": "2026-11-27", "discipline": "ATTELE", "hippodrome": "VINCENNES", "distance": 2700, "handicap_distance": 2700, "num_pmu": 1, "nom": "JAGUAR", "deferre": None, "nb_courses_courues": 12, "musique": "1a"},
+        # IDOLE ran shod (None) on Oct 5 -> now D4 => D4_1RE_FOIS
+        {"race_id": "2026-11-27_R1_C1", "date": "2026-11-27", "discipline": "ATTELE", "hippodrome": "VINCENNES", "distance": 2700, "handicap_distance": 2700, "num_pmu": 2, "nom": "IDOLE", "deferre": "DEFERRE_ANTERIEURS_POSTERIEURS", "nb_courses_courues": 8, "musique": "4a"},
+        # UNKNOWN_HORSE has null deferre in past_perfs and no history -> INCONNU (never falsely D4_1RE_FOIS)
+        {"race_id": "2026-11-27_R1_C1", "date": "2026-11-27", "discipline": "ATTELE", "hippodrome": "VINCENNES", "distance": 2700, "handicap_distance": 2700, "num_pmu": 3, "nom": "NEWCOMER", "deferre": "PROTEGE_ANTERIEURS_DEFERRRE_POSTERIEURS", "nb_courses_courues": 5, "musique": "3a"},
+    ])
+    past_perfs = pd.DataFrame([
+        {"race_id": "2026-11-27_R1_C1", "num_pmu": 1, "perf_idx": 0, "date_perf": "2026-10-01", "deferre": None},
+        {"race_id": "2026-11-27_R1_C1", "num_pmu": 2, "perf_idx": 0, "date_perf": "2026-10-05", "deferre": None},
+        {"race_id": "2026-11-27_R1_C1", "num_pmu": 3, "perf_idx": 0, "date_perf": "2026-10-10", "deferre": None},
+    ])
+    common = build_common_features(today, past_perfs)
+    enriched, _ = build_attele_features(common, past_perfs, history_df=history)
+
+    assert enriched.loc[enriched["num_pmu"] == 1, "ferrure_transition"].iloc[0] == "REFERRE_APRES_D4"
+    assert enriched.loc[enriched["num_pmu"] == 2, "ferrure_transition"].iloc[0] == "D4_1RE_FOIS"
+    assert enriched.loc[enriched["num_pmu"] == 3, "deferre_state"].iloc[0] == "PARTIEL"
+    assert enriched.loc[enriched["num_pmu"] == 3, "ferrure_transition"].iloc[0] == "INCONNU"
+
+
+def test_plat_detects_psf_from_terrain_even_when_surface_says_gazon():
+    df = pd.DataFrame([
+        {"race_id": "P_PSF", "date": "2026-11-27", "discipline": "PLAT", "hippodrome": "PORNICHET", "distance": 1700, "nb_partants_effectifs": 14, "num_pmu": 1, "place_corde": 3, "handicap_poids": 58.0, "surface": "GAZON", "terrain": "PSF STANDARD", "musique": "2p"},
+        {"race_id": "P_GAZ", "date": "2026-11-27", "discipline": "PLAT", "hippodrome": "CHANTILLY", "distance": 1600, "nb_partants_effectifs": 14, "num_pmu": 1, "place_corde": 3, "handicap_poids": 58.0, "surface": "GAZON", "terrain": "BON SOUPLE", "musique": "2p"},
+    ])
+    common = build_common_features(df, pd.DataFrame())
+    enriched, _ = build_plat_features(common, pd.DataFrame())
+    assert enriched.loc[enriched["race_id"] == "P_PSF", "is_psf"].iloc[0] == 1.0
+    assert enriched.loc[enriched["race_id"] == "P_GAZ", "is_psf"].iloc[0] == 0.0
+
+
+
