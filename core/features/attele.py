@@ -247,14 +247,17 @@ def build_attele_features(
         has_recul, handicap_distance.to_numpy() - distance.to_numpy(), 0.0
     ).astype(float)
 
-    if "mode_depart" in out.columns:
-        mode_str = _string_series(out, "mode_depart").str.upper()
-        is_auto = mode_str.str.contains("AUTOSTART", na=False)
-    elif "categorie_particularite" in out.columns:
-        mode_str = _string_series(out, "categorie_particularite").str.upper()
-        is_auto = mode_str.str.contains("AUTOSTART", na=False)
-    else:
-        is_auto = pd.Series(False, index=out.index, dtype=bool)
+    mode_auto = (
+        _string_series(out, "mode_depart")
+        .str.upper()
+        .str.contains("AUTOSTART", na=False)
+    )
+    cat_auto = (
+        _string_series(out, "categorie_particularite")
+        .str.upper()
+        .str.contains("AUTOSTART", na=False)
+    )
+    is_auto = mode_auto | cat_auto
 
     num_pmu_num = _numeric_series(out, "num_pmu")
     out["is_autostart"] = is_auto.astype(float)

@@ -10,7 +10,7 @@ import pytest
 
 from core.config import FORBIDDEN_STAGE1_COLS
 from core.features.attele import FEATURE_GROUPS_ATTELE, build_attele_features
-from core.features.common import build_common_features, tag_turfin_alerts
+from core.features.common import build_common_features, parse_musique, tag_turfin_alerts
 from core.features.plat import FEATURE_GROUPS_PLAT, build_plat_features
 from core.schemas import RunnerAlert
 
@@ -1143,5 +1143,119 @@ def test_plat_normalize_terrain_underscore_and_hyphen_codes():
         "P_T4": 7.0,  # TRES_LOURD -> LOURD
     }
     assert enriched.loc[enriched["race_id"] == "P_T1", "terrain_podium_rate_hist"].iloc[0] == pytest.approx(1.0)
+
+
+def test_parse_musique_handles_inedit_variants_as_debutant():
+    for raw in ("INEDIT", "INÉDIT", "Inédit", ""):
+        parsed = parse_musique(raw)
+        assert parsed["musique_n_runs"] == 0.0
+        assert parsed["musique_disq_rate_5"] == 0.0
+        assert parsed["musique_disq_rate_career"] == 0.0
+        assert pd.isna(parsed["musique_last_rank"])
+
+    df = pd.DataFrame([
+        {
+            "race_id": "IN1",
+            "date": "2026-11-15",
+            "discipline": "ATTELE",
+            "hippodrome": "VINCENNES",
+            "num_pmu": 1,
+            "musique": "INEDIT",
+            "nb_courses_courues": 0,
+        },
+        {
+            "race_id": "IN1",
+            "date": "2026-11-15",
+            "discipline": "ATTELE",
+            "hippodrome": "VINCENNES",
+            "num_pmu": 2,
+            "musique": "INÉDIT",
+            "nb_courses_courues": 0,
+        },
+    ])
+    out = build_common_features(df, pd.DataFrame())
+    assert (out["musique_n_runs"] == 0.0).all()
+    assert (out["musique_disq_rate_5"] == 0.0).all()
+    assert (out["is_debutant"] == 1.0).all()
+
+
+def test_attele_detects_autostart_when_mode_depart_none_and_categorie_particularite_autostart():
+    df = pd.DataFrame([
+        {
+            "race_id": "R_AUTO_CAT",
+            "date": "2026-11-15",
+            "discipline": "ATTELE",
+            "hippodrome": "VINCENNES",
+            "distance": 2100,
+            "handicap_distance": 2100,
+            "num_pmu": 1,
+            "musique": "1a",
+            "nb_courses_courues": 5,
+            "mode_depart": None,
+            "categorie_particularite": "AUTOSTART",
+        },
+        {
+            "race_id": "R_AUTO_CAT",
+            "date": "2026-11-15",
+            "discipline": "ATTELE",
+            "hippodrome": "VINCENNES",
+            "distance": 2100,
+            "handicap_distance": 2100,
+            "num_pmu": 12,
+            "musique": "2a",
+            "nb_courses_courues": 5,
+            "mode_depart": None,
+            "categorie_particularite": "AUTOSTART",
+        },
+        {
+            "race_id": "R_AUTO_MODE",
+            "date": "2026-11-15",
+            "discipline": "ATTELE",
+            "hippodrome": "ENGHIEN",
+            "distance": 2150,
+            "handicap_distance": 2150,
+            "num_pmu": 5,
+            "musique": "3a",
+            "nb_courses_courues": 4,
+            "mode_depart": "AUTOSTART",
+            "categorie_particularite": None,
+        },
+        {
+            "race_id": "R_VOLTE",
+            "date": "2026-11-15",
+            "discipline": "ATTELE",
+            "hippodrome": "VINCENNES",
+            "distance": 2700,
+            "handicap_distance": 2700,
+            "num_pmu": 3,
+            "musique": "4a",
+            "nb_courses_courues": 6,
+            "mode_depart": "VOLTE",
+            "categorie_particularite": "COURSE_A_CONDITIONS",
+        },
+    ])
+    common = build_common_features(df, pd.DataFrame())
+    enriched, _ = build_attele_features(common, pd.DataFrame())
+
+    r1 = enriched[(enriched["race_id"] == "R_AUTO_CAT") & (enriched["num_pmu"] == 1)].iloc[0]
+    r12 = enriched[(enriched["race_id"] == "R_AUTO_CAT") & (enriched["num_pmu"] == 12)].iloc[0]
+    r_mode = enriched[enriched["race_id"] == "R_AUTO_MODE"].iloc[0]
+    r_volte = enriched[enriched["race_id"] == "R_VOLTE"].iloc[0]
+
+    assert r1["is_autostart"] == 1.0
+    assert r1["autostart_num"] == 1.0
+    assert r1["autostart_seconde_ligne"] == 0.0
+
+    assert r12["is_autostart"] == 1.0
+    assert r12["autostart_num"] == 12.0
+    assert r12["autostart_seconde_ligne"] == 1.0
+
+    assert r_mode["is_autostart"] == 1.0
+    assert r_mode["autostart_num"] == 5.0
+    assert r_mode["autostart_seconde_ligne"] == 0.0
+
+    assert r_volte["is_autostart"] == 0.0
+    assert pd.isna(r_volte["autostart_num"])
+    assert r_volte["autostart_seconde_ligne"] == 0.0
 
 

@@ -8,6 +8,9 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pandas as pd
+import pytest
+
 from core.ingestion.store import ingest_date_range, load_historical_tables, main
 
 
@@ -213,3 +216,67 @@ def test_cli_help_and_main_invocation(tmp_path: Path):
         assert call_kwargs["start_date"] == "2026-11-01"
         assert call_kwargs["end_date"] == "2026-11-02"
         assert call_kwargs["resume"] is True
+
+
+def test_ingest_persists_autostart_columns_and_unlinks_stale_done_on_no_resume(tmp_path: Path):
+    prog = _sample_programme()
+    prog["programme"]["reunions"][0]["courses"][0]["discipline"] = "ATTELE"
+    prog["programme"]["reunions"][0]["courses"][0]["categorieParticularite"] = "AUTOSTART"
+    prog["programme"]["reunions"][0]["courses"].append(
+        {
+            "numOrdre": 2,
+            "discipline": "ATTELE",
+            "statut": "FIN_COURSE",
+            "distance": 2700,
+            "nombreDeclaresPartants": 2,
+            "montantPrix": 30000,
+            "paris": [],
+            "modeDepart": "VOLTE",
+        }
+    )
+
+    client = MagicMock()
+    client.get_programme.return_value = prog
+    client.get_course.side_effect = [
+        {
+            "penetrometre": {"intitule": "BON"},
+            "typePiste": "MACHEFER",
+            "categorieParticularite": "AUTOSTART",
+        },
+        {
+            "penetrometre": {"intitule": "BON"},
+            "typePiste": "MACHEFER",
+            "modeDepart": "VOLTE",
+        },
+    ]
+    client.get_participants.return_value = _sample_participants()
+    client.get_performances_detaillees.return_value = None
+    client.get_rapports_definitifs.return_value = []
+
+    ingest_date_range(client, "2026-11-01", "2026-11-01", out_dir=tmp_path)
+    tables = load_historical_tables(tmp_path)
+
+    assert {"categorie_particularite", "mode_depart"} <= set(tables["races"].columns)
+    assert {"categorie_particularite", "mode_depart"} <= set(tables["participants"].columns)
+    c1_race = tables["races"].loc[tables["races"]["course"] == 1].iloc[0]
+    c2_race = tables["races"].loc[tables["races"]["course"] == 2].iloc[0]
+    assert c1_race["categorie_particularite"] == "AUTOSTART"
+    assert pd.isna(c1_race["mode_depart"])
+    assert pd.isna(c2_race["categorie_particularite"])
+    assert c2_race["mode_depart"] == "VOLTE"
+
+    c1_parts = tables["participants"].loc[tables["participants"]["race_id"] == c1_race["race_id"]]
+    c2_parts = tables["participants"].loc[tables["participants"]["race_id"] == c2_race["race_id"]]
+    assert set(c1_parts["categorie_particularite"]) == {"AUTOSTART"}
+    assert c1_parts["mode_depart"].isna().all()
+    assert c2_parts["categorie_particularite"].isna().all()
+    assert set(c2_parts["mode_depart"]) == {"VOLTE"}
+
+    done_marker = tmp_path / "daily" / "2026-11-01" / ".done"
+    assert done_marker.exists()
+
+    # An interrupted resume=False run must clear any stale .done marker immediately
+    client.get_programme.side_effect = RuntimeError("interrupted")
+    with pytest.raises(RuntimeError, match="interrupted"):
+        ingest_date_range(client, "2026-11-01", "2026-11-01", out_dir=tmp_path, resume=False)
+    assert not done_marker.exists()

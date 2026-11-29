@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -11,10 +13,11 @@ from core.betting.decision import (
     build_champ_reduit_cost,
     settle_ticket,
 )
-from core.betting.payout_estimator import OnlinePayoutEstimator
+from core.betting.payout_estimator import OnlinePayoutEstimator, _extract_feature_vector
 from core.config import BASE_STAKES, HIT_RATE_GUARDRAILS, SELECTIVITY_BOUNDS
 from core.models.simulator import RaceSimulator
-from core.schemas import BetCandidate
+from core.schemas import BetCandidate, RaceMeta, RaceReport, Recommendation, RunnerReport
+from core.tools import simulate_ticket
 
 
 def test_champ_reduit_flexi_cost_matches_user_examples():
@@ -761,5 +764,220 @@ def test_negative_ev_fallback_trace_prefers_near_breakeven_favorite_over_high_va
     assert sg_cand.status == "REJECTED"
     assert sg_cand.bases == [1]
     assert sg_cand.expected_roi > -0.20
+
+
+def test_payout_estimator_aligns_combo_size_and_ticket_tiers_with_longshot_associe():
+    """Adding a longshot associé to a Quinté+ champ réduit must not inflate tier payouts beyond constituent sub-combos."""
+    rng = np.random.default_rng(19)
+    races_rows = []
+    parts_rows = []
+    payouts_rows = []
+
+    for r_idx in range(35):
+        rid = f"2026-07-{(r_idx % 28) + 1:02d}_R1_C{(r_idx % 5) + 1}"
+        nb = 16
+        races_rows.append(
+            {
+                "race_id": rid,
+                "discipline": "ATTELE",
+                "nb_partants_declares": nb,
+                "is_quinte": True,
+                "is_pick5": False,
+            }
+        )
+        odds_list = rng.uniform(2.5, 45.0, size=nb)
+        for num in range(1, nb + 1):
+            parts_rows.append(
+                {
+                    "race_id": rid,
+                    "discipline": "ATTELE",
+                    "nb_partants_effectifs": nb,
+                    "num_pmu": num,
+                    "cote_matin": float(odds_list[num - 1]),
+                    "cote_live": float(odds_list[num - 1]),
+                    "ordre_arrivee": num,
+                }
+            )
+
+        top3 = np.array([odds_list[0], odds_list[1], odds_list[2]], dtype=float)
+        b3_pay = 1.5 * (float(np.exp(np.mean(np.log(top3)))) ** 0.45) * (float(np.max(top3)) ** 0.55)
+        payouts_rows.append(
+            {
+                "race_id": rid,
+                "bet_type": "E_QUINTE_PLUS",
+                "rank_label": "BONUS_3",
+                "combinaison": [1, 2, 3],
+                "payout_per_base_eur": b3_pay,
+                "mise_base_eur": 2.0,
+            }
+        )
+        top4 = np.array(odds_list[:4], dtype=float)
+        b4_pay = 3.0 * (float(np.exp(np.mean(np.log(top4)))) ** 0.50) * (float(np.max(top4)) ** 0.40)
+        payouts_rows.append(
+            {
+                "race_id": rid,
+                "bet_type": "E_QUINTE_PLUS",
+                "rank_label": "BONUS_4SUR5",
+                "combinaison": [1, 2, 3, 4],
+                "payout_per_base_eur": b4_pay,
+                "mise_base_eur": 2.0,
+            }
+        )
+        top5 = np.array(odds_list[:5], dtype=float)
+        des_pay = 20.0 * (float(np.exp(np.mean(np.log(top5)))) ** 0.80) * (float(np.max(top5)) ** 0.40)
+        payouts_rows.append(
+            {
+                "race_id": rid,
+                "bet_type": "E_QUINTE_PLUS",
+                "rank_label": "DESORDRE",
+                "combinaison": [1, 2, 3, 4, 5],
+                "payout_per_base_eur": des_pay,
+                "mise_base_eur": 2.0,
+            }
+        )
+
+    est = OnlinePayoutEstimator("ATTELE", alpha=0.05, min_samples=15).fit(
+        pd.DataFrame(races_rows),
+        pd.DataFrame(parts_rows),
+        pd.DataFrame(payouts_rows),
+    )
+    assert ("E_QUINTE_PLUS", "BONUS_3") in est.fitted_tiers
+
+    # Compare aligned Bonus 3 estimate against the unaligned 6-horse vector prediction
+    bases_odds = [3.0, 4.0, 5.0]
+    associes_odds = [6.0, 8.0, 200.0]
+    all_odds = bases_odds + associes_odds
+
+    # Unaligned feature vector across all 6 horses would apply max_odds=200 to 100% of the prediction
+    b3_params = est._models[("E_QUINTE_PLUS", "BONUS_3")]
+    unaligned_feat = _extract_feature_vector(all_odds, 16)
+    unaligned_log = b3_params["intercept"] + float(np.dot(b3_params["coef"], unaligned_feat))
+    unaligned_pay = float(np.exp(np.clip(unaligned_log, b3_params["log_min"], b3_params["log_max"])))
+
+    subcombo_preds = [
+        est.estimate_payout("E_QUINTE_PLUS", list(c), 16, rank_label="BONUS_3")
+        for c in itertools.combinations(all_odds, 3)
+    ]
+    aligned_b3 = est.estimate_payout("E_QUINTE_PLUS", all_odds, 16, rank_label="BONUS_3")
+    assert aligned_b3 == pytest.approx(float(np.mean(subcombo_preds)), rel=1e-9)
+    assert aligned_b3 == pytest.approx(
+        est.estimate_payout("E_QUINTE_PLUS", list(reversed(all_odds)), 16, rank_label="BONUS_3"),
+        rel=1e-9,
+    )
+    assert aligned_b3 < max(subcombo_preds)
+    assert aligned_b3 < unaligned_pay
+
+    # Ticket-aware tier helper excludes impossible 3-associe combo [6.0, 8.0, 200.0] for 3B+3A
+    ticket_b3 = est.estimate_ticket_tier_payout(
+        "E_QUINTE_PLUS", "BONUS_3", bases_odds, associes_odds, 16
+    )
+    assert ticket_b3 < aligned_b3
+    assert ticket_b3 < unaligned_pay
+
+    # Wide 2B+6A (> 35 subsets for BONUS_3/BONUS_4SUR5): adding 200.0 as 6th associe does not inflate at all
+    wide_bases = [2.5, 3.0]
+    wide_assoc_base = [4.0, 5.0, 6.0, 8.0, 10.0, 12.0]
+    wide_assoc_longshot = [4.0, 5.0, 6.0, 8.0, 10.0, 200.0]
+    assert est.estimate_ticket_tier_payout(
+        "E_QUINTE_PLUS", "BONUS_3", wide_bases, wide_assoc_longshot, 16
+    ) == pytest.approx(
+        est.estimate_payout("E_QUINTE_PLUS", [2.5, 3.0, 4.0], 16, rank_label="BONUS_3"),
+        rel=1e-9,
+    )
+    assert est.estimate_ticket_tier_payout(
+        "E_QUINTE_PLUS", "BONUS_4SUR5", wide_bases, wide_assoc_longshot, 16
+    ) == pytest.approx(
+        est.estimate_payout("E_QUINTE_PLUS", [2.5, 3.0, 4.0, 5.0], 16, rank_label="BONUS_4SUR5"),
+        rel=1e-9,
+    )
+    assert est.estimate_ticket_tier_payout(
+        "E_QUINTE_PLUS", "BONUS_3", wide_bases, wide_assoc_base, 16
+    ) == pytest.approx(
+        est.estimate_ticket_tier_payout(
+            "E_QUINTE_PLUS", "BONUS_3", wide_bases, wide_assoc_longshot, 16
+        ),
+        rel=1e-9,
+    )
+
+    # BetDecisionEngine._score_ticket and core.tools.simulate_ticket stay 100% consistent
+    probs = [0.22, 0.17, 0.14, 0.11, 0.09, 0.08, 0.06, 0.04, 0.03, 0.025, 0.02, 0.015]
+    odds = [3.2, 4.5, 6.0, 8.5, 11.0, 14.0, 18.0, 25.0, 35.0, 45.0, 60.0, 180.0]
+    runners_df = pd.DataFrame(
+        [{"num_pmu": i + 1, "p_active": p, "cote_active": o} for i, (p, o) in enumerate(zip(probs, odds))]
+    )
+    odds_map = dict(zip(runners_df["num_pmu"], runners_df["cote_active"]))
+    sim = RaceSimulator(dict(zip(runners_df["num_pmu"], runners_df["p_active"])), n_draws=5000, seed=42)
+    engine = BetDecisionEngine("ATTELE", est)
+    scored = engine._score_ticket(
+        "E_QUINTE_PLUS",
+        bases=[1, 2],
+        associes=[3, 4, 5, 12],
+        flexi=0.5,
+        ticket_cost=4.0,
+        odds_map=odds_map,
+        simulator=sim,
+        nb_partants=12,
+    )
+    report = RaceReport(
+        race_meta=RaceMeta(
+            race_id="2026-11-29_R1_C4",
+            date="2026-11-29",
+            reunion=1,
+            course=4,
+            hippodrome="VINCENNES",
+            discipline="ATTELE",
+            distance=2700,
+            nb_partants=12,
+            is_quinte=True,
+            is_pick5=False,
+            mode="PRE_DEPART",
+            timestamp_utc="2026-11-29T12:00:00Z",
+            readability_score=0.5,
+            entropy_norm=0.5,
+        ),
+        runners=[
+            RunnerReport(
+                num_pmu=i + 1,
+                nom=f"Q{i + 1}",
+                driver_jockey="D",
+                entraineur="E",
+                p_fondamentale=p,
+                p_predepart=p,
+                p_marche=p,
+                cote_matin=o,
+                cote_live=o,
+                variation_cote=0.0,
+                edge=0.0,
+                ev_sg=-0.1,
+                p_place=min(0.95, p * 2.5),
+                p_top4=min(0.98, p * 3.0),
+                top_positive_factors=[],
+                top_negative_factors=[],
+                alerts=[],
+            )
+            for i, (p, o) in enumerate(zip(probs, odds))
+        ],
+        bet_candidates=[],
+        recommendation=Recommendation(
+            bet_type="NO_BET",
+            selection_label="Passer",
+            ticket_cost=0.0,
+            p_hit=0.0,
+            expected_roi=0.0,
+            summary="",
+        ),
+    )
+    tool_sim = simulate_ticket(
+        report,
+        "E_QUINTE_PLUS",
+        bases=[1, 2],
+        associes=[3, 4, 5, 12],
+        flexi=0.5,
+        stern_lambda=0.85,
+        payout_estimator=est,
+        n_draws=5000,
+    )
+    assert scored.expected_payout == pytest.approx(tool_sim.expected_payout, abs=1e-4)
+    assert scored.expected_roi == pytest.approx(tool_sim.expected_roi, abs=1e-4)
 
 

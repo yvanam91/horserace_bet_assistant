@@ -392,6 +392,94 @@ def test_parse_rapports_definitifs_prefers_dividende_pour_une_mise_de_base():
     assert payouts[0]["payout_per_base_eur"] == pytest.approx(6.2)
 
 
+def test_parse_programme_and_participants_propagate_autostart_fields():
+    raw_prog = {
+        "programme": {
+            "reunions": [
+                {
+                    "pays": {"code": "FRA"},
+                    "numOfficiel": 1,
+                    "hippodrome": {"libelleCourt": "VINCENNES"},
+                    "courses": [
+                        {
+                            "numOrdre": 4,
+                            "discipline": "ATTELE",
+                            "statut": "FIN_COURSE",
+                            "distance": 2100,
+                            "nombreDeclaresPartants": 12,
+                            "categorieParticularite": "AUTOSTART",
+                            "modeDepart": None,
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+    races = parse_programme(raw_prog, "2026-11-15", finished_only=True)
+    assert len(races) == 1
+    assert races[0]["categorie_particularite"] == "AUTOSTART"
+    assert races[0]["mode_depart"] is None
+
+    raw_parts = {
+        "participants": [
+            {"numPmu": 1, "nom": "H1", "statut": "PARTANT"},
+            {"numPmu": 11, "nom": "H11", "statut": "PARTANT"},
+        ]
+    }
+    parts = parse_participants(raw_parts, races[0])
+    assert len(parts) == 2
+    assert all(row["categorie_particularite"] == "AUTOSTART" for row in parts)
+    assert all(row["mode_depart"] is None for row in parts)
+
+
+def test_parse_rapports_definitifs_defaults_mise_base_from_base_stakes_when_omitted():
+    raw = [
+        {
+            "typePari": "E_QUINTE_PLUS",
+            "rapports": [
+                {
+                    "libelle": "Bonus 4sur5",
+                    "combinaison": [1, 2, 3, 4, 5],
+                    "dividendePourUnEuro": 620,
+                }
+            ],
+        },
+        {
+            "typePari": "E_DEUX_SUR_QUATRE",
+            "miseBase": 0,
+            "rapports": [
+                {
+                    "libelle": "2sur4",
+                    "combinaison": [1, 2, 3, 4],
+                    "dividendePourUnEuro": 350,
+                }
+            ],
+        },
+        {
+            "typePari": "QUINTE_PLUS",
+            "rapports": [
+                {
+                    "libelle": "Ordre",
+                    "combinaison": [1, 2, 3, 4, 5],
+                    "dividendePourUnEuro": 50000,
+                }
+            ],
+        },
+    ]
+    payouts = parse_rapports_definitifs(raw, "2026-11-15_R1_C1")
+    q_plus = next(p for p in payouts if p["bet_type"] == "E_QUINTE_PLUS")
+    assert q_plus["mise_base_eur"] == pytest.approx(2.0)
+    assert q_plus["payout_per_base_eur"] == pytest.approx(12.4)
+
+    d2s4 = next(p for p in payouts if p["bet_type"] == "E_DEUX_SUR_QUATRE")
+    assert d2s4["mise_base_eur"] == pytest.approx(3.0)
+    assert d2s4["payout_per_base_eur"] == pytest.approx(10.5)
+
+    # Offline QUINTE_PLUS must NOT be aliased to E_QUINTE_PLUS
+    assert any(p["bet_type"] == "QUINTE_PLUS" for p in payouts)
+    assert sum(1 for p in payouts if p["bet_type"] == "E_QUINTE_PLUS") == 1
+
+
 def test_client_caches_historical_and_logs_live_snapshot(tmp_path: Path):
     session = MagicMock()
     resp = MagicMock(status_code=200)

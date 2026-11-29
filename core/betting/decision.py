@@ -477,8 +477,8 @@ class BetDecisionEngine:
             bet_type, len(bases), len(associes), flexi
         )
         n_units = float(ticket_cost) / base_ticket_cost if base_ticket_cost > 0.0 else 1.0
-        sel_ids = bases + associes
-        sel_odds = [odds_map[rid] for rid in sel_ids]
+        base_odds = [odds_map[rid] for rid in bases]
+        assoc_odds = [odds_map[rid] for rid in associes]
 
         if bet_type == "E_QUINTE_PLUS":
             expected_payout = 0.0
@@ -487,8 +487,12 @@ class BetDecisionEngine:
                 mu_combos = float(exp_combos.get(sim_key, 0.0))
                 if mu_combos <= 0.0:
                     continue
-                pay_per_base = self.payout_estimator.estimate_payout(
-                    bet_type, sel_odds, nb_partants, rank_label=rank_label
+                pay_per_base = self.payout_estimator.estimate_ticket_tier_payout(
+                    bet_type,
+                    rank_label,
+                    base_odds,
+                    assoc_odds,
+                    nb_partants,
                 )
                 tier_ev = n_units * flexi * mu_combos * pay_per_base
                 expected_payout += tier_ev
@@ -502,8 +506,12 @@ class BetDecisionEngine:
             variance_per_eur = max(second_moment_per_eur - mean_per_eur**2, 0.0)
         else:
             mu_combos = float(exp_combos["hit"])
-            pay_per_base = self.payout_estimator.estimate_payout(
-                bet_type, sel_odds, nb_partants, rank_label="WIN"
+            pay_per_base = self.payout_estimator.estimate_ticket_tier_payout(
+                bet_type,
+                "WIN",
+                base_odds,
+                assoc_odds,
+                nb_partants,
             )
             expected_payout = n_units * flexi * mu_combos * pay_per_base
             mean_per_eur = expected_payout / ticket_cost

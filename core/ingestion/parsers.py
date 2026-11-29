@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from core.config import DISCIPLINES
+from core.config import BASE_STAKES, DISCIPLINES
 
 _PARIS_TZ = ZoneInfo("Europe/Paris")
 
@@ -167,6 +168,8 @@ def parse_programme(
                         course.get("penetrometre"), "intitule"
                     )
                     or course.get("terrain"),
+                    "categorie_particularite": course.get("categorieParticularite"),
+                    "mode_depart": course.get("modeDepart"),
                     "statut": statut,
                     "is_quinte": is_quinte,
                     "is_pick5": is_pick5,
@@ -198,6 +201,8 @@ def parse_participants(raw: dict | None, race_meta: dict) -> list[dict]:
         "allocation": race_meta.get("allocation"),
         "surface": race_meta.get("surface"),
         "terrain": race_meta.get("terrain"),
+        "categorie_particularite": race_meta.get("categorie_particularite"),
+        "mode_depart": race_meta.get("mode_depart"),
         "is_quinte": bool(race_meta.get("is_quinte", False)),
         "is_pick5": bool(race_meta.get("is_pick5", False)),
         "nb_partants_effectifs": nb_effectifs,
@@ -364,7 +369,13 @@ def parse_rapports_definitifs(
         if not raw_type:
             continue
         bet_type = _BET_TYPE_ALIASES.get(raw_type, raw_type)
-        mise_base = float(entry.get("miseBase") or 100)
+        raw_mise = entry.get("miseBase")
+        try:
+            mise_base = float(raw_mise) if raw_mise is not None else 0.0
+        except (TypeError, ValueError):
+            mise_base = 0.0
+        if not math.isfinite(mise_base) or mise_base <= 0.0:
+            mise_base = float(BASE_STAKES.get(bet_type, 1.0)) * 100.0
         mise_base_eur = mise_base / 100.0
 
         for rapport in entry.get("rapports") or []:

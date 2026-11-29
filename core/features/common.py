@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import unicodedata
 from functools import lru_cache
 from typing import Any
 
@@ -15,6 +16,7 @@ from core.config import TURFIN_INSIGHTS_PATH
 
 _YEAR_MARKER_RE = re.compile(r"\(\d+\)")
 _MUSIQUE_TOKEN_RE = re.compile(r"([0-9]|[DATRPF])([amphsco])?")
+_INEDIT_RE = re.compile(r"^INEDITE?\b")
 
 _RECENCY_WEIGHTS = np.array([1.0, 0.8, 0.65, 0.5, 0.35], dtype=float)
 
@@ -153,33 +155,44 @@ def _token_score_and_rank(code: str) -> tuple[float, float, bool]:
     return 0.0, 12.0, code == "D"
 
 
+def _empty_musique_metrics() -> dict[str, float]:
+    """Return canonical debutant musique metrics with zero runs and zero disqualifications."""
+    return {
+        "musique_score_5": np.nan,
+        "musique_podium_rate_5": np.nan,
+        "musique_win_rate_5": np.nan,
+        "musique_last_rank": np.nan,
+        "musique_trend": np.nan,
+        "musique_n_runs": 0.0,
+        "musique_disq_rate_5": 0.0,
+        "musique_disq_rate_career": 0.0,
+    }
+
+
 def parse_musique(musique: str | None) -> dict[str, float]:
     """Parse a PMU French musique string into recency-weighted form metrics."""
     if not musique or not isinstance(musique, str):
-        return {
-            "musique_score_5": np.nan,
-            "musique_podium_rate_5": np.nan,
-            "musique_win_rate_5": np.nan,
-            "musique_last_rank": np.nan,
-            "musique_trend": np.nan,
-            "musique_n_runs": 0.0,
-            "musique_disq_rate_5": np.nan,
-            "musique_disq_rate_career": np.nan,
-        }
+        return _empty_musique_metrics()
 
-    cleaned = _YEAR_MARKER_RE.sub("", musique.strip())
+    cleaned = _YEAR_MARKER_RE.sub("", musique.strip()).strip()
+    if not cleaned:
+        return _empty_musique_metrics()
+
+    ascii_upper = (
+        "".join(
+            ch
+            for ch in unicodedata.normalize("NFKD", cleaned)
+            if not unicodedata.combining(ch)
+        )
+        .strip()
+        .upper()
+    )
+    if _INEDIT_RE.match(ascii_upper):
+        return _empty_musique_metrics()
+
     tokens = [m.group(1) for m in _MUSIQUE_TOKEN_RE.finditer(cleaned)]
     if not tokens:
-        return {
-            "musique_score_5": np.nan,
-            "musique_podium_rate_5": np.nan,
-            "musique_win_rate_5": np.nan,
-            "musique_last_rank": np.nan,
-            "musique_trend": np.nan,
-            "musique_n_runs": 0.0,
-            "musique_disq_rate_5": np.nan,
-            "musique_disq_rate_career": np.nan,
-        }
+        return _empty_musique_metrics()
 
     parsed = [_token_score_and_rank(tok) for tok in tokens]
     scores = np.array([p[0] for p in parsed], dtype=float)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 from collections.abc import Sequence
@@ -48,6 +49,37 @@ _MAX_PAYOUT_CAPS: dict[tuple[str, str], float] = {
 
 _ODDS_MIN: float = 1.05
 _ODDS_MAX: float = 500.0
+_MAX_ENUM_SUBCOMBOS: int = 35
+
+
+def _tier_combo_size(bet_type: str, rank_label: str) -> int:
+    if bet_type in ("E_SIMPLE_GAGNANT", "E_SIMPLE_PLACE"):
+        return 1
+    if bet_type in ("E_COUPLE_GAGNANT", "E_COUPLE_PLACE", "E_DEUX_SUR_QUATRE"):
+        return 2
+    if bet_type == "E_QUINTE_PLUS":
+        if rank_label == "BONUS_3":
+            return 3
+        if rank_label == "BONUS_4SUR5":
+            return 4
+        return 5
+    if bet_type == "SUPER_PICK_5":
+        return 5
+    return 1
+
+
+def _clean_valid_odds(odds: Sequence[float]) -> list[float]:
+    out: list[float] = []
+    for val in odds:
+        if val is None:
+            continue
+        try:
+            fval = float(val)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(fval) and fval > 1.0:
+            out.append(fval)
+    return out
 
 
 def _canonical_bet_type(bet_type: str) -> str:
@@ -376,6 +408,30 @@ class OnlinePayoutEstimator:
         self.is_fitted = True
         return self
 
+    def _predict_single_combo(
+        self,
+        bt: str,
+        rl: str,
+        combo_odds: Sequence[float],
+        nb_partants: int,
+    ) -> float:
+        if bt == "E_SIMPLE_GAGNANT":
+            valid = _clean_valid_odds(combo_odds)
+            if not valid:
+                return float(BASE_STAKES["E_SIMPLE_GAGNANT"])
+            return float(np.clip(valid[0], 1.0, _ODDS_MAX))
+
+        key = (bt, rl)
+        params = self._models.get(key)
+        if params is not None:
+            feat = _extract_feature_vector(combo_odds, nb_partants)
+            coef = np.asarray(params["coef"], dtype=np.float64)
+            log_pred = float(params["intercept"]) + float(np.dot(coef, feat))
+            log_pred = float(np.clip(log_pred, params["log_min"], params["log_max"]))
+            return float(math.exp(log_pred))
+
+        return _analytic_prior_payout(bt, rl, combo_odds, nb_partants, self.discipline)
+
     def estimate_payout(
         self,
         bet_type: str,
@@ -383,27 +439,120 @@ class OnlinePayoutEstimator:
         nb_partants: int,
         rank_label: str = "WIN",
     ) -> float:
-        """Estimate expected payout in EUR per 1 full base stake."""
+        """Estimate expected payout in EUR per 1 full base stake, aligned to tier combo size."""
         bt = _canonical_bet_type(bet_type)
         rl = _canonical_rank_label(rank_label)
 
         if bt == "E_SIMPLE_GAGNANT":
-            arr = np.asarray(selection_odds, dtype=np.float64)
-            valid = arr[np.isfinite(arr) & (arr > 1.0)]
-            if valid.size == 0:
-                return float(BASE_STAKES["E_SIMPLE_GAGNANT"])
-            return float(np.clip(valid[0], 1.0, _ODDS_MAX))
+            return self._predict_single_combo(bt, rl, selection_odds, nb_partants)
 
-        key = (bt, rl)
-        params = self._models.get(key)
-        if params is not None:
-            feat = _extract_feature_vector(selection_odds, nb_partants)
-            coef = np.asarray(params["coef"], dtype=np.float64)
-            log_pred = float(params["intercept"]) + float(np.dot(coef, feat))
-            log_pred = float(np.clip(log_pred, params["log_min"], params["log_max"]))
-            return float(math.exp(log_pred))
+        valid_odds = _clean_valid_odds(selection_odds)
+        k = _tier_combo_size(bt, rl)
+        if len(valid_odds) <= k:
+            return self._predict_single_combo(bt, rl, valid_odds, nb_partants)
 
-        return _analytic_prior_payout(bt, rl, selection_odds, nb_partants, self.discipline)
+        if math.comb(len(valid_odds), k) <= _MAX_ENUM_SUBCOMBOS:
+            preds = [
+                self._predict_single_combo(bt, rl, sub, nb_partants)
+                for sub in itertools.combinations(valid_odds, k)
+            ]
+            return float(np.mean(preds))
+
+        return self._predict_single_combo(
+            bt, rl, sorted(valid_odds)[:k], nb_partants
+        )
+
+    def estimate_ticket_tier_payout(
+        self,
+        bet_type: str,
+        rank_label: str,
+        bases_odds: Sequence[float],
+        associes_odds: Sequence[float],
+        nb_partants: int,
+    ) -> float:
+        """Estimate payout per base stake over a ticket's constituent ``k``-horse subsets."""
+        bt = _canonical_bet_type(bet_type)
+        rl = _canonical_rank_label(rank_label)
+        b_odds = _clean_valid_odds(bases_odds)
+        a_odds = _clean_valid_odds(associes_odds)
+        all_odds = b_odds + a_odds
+
+        if bt in ("E_SIMPLE_GAGNANT", "E_SIMPLE_PLACE"):
+            if not all_odds:
+                return self._predict_single_combo(bt, rl, [], nb_partants)
+            preds = [
+                self._predict_single_combo(bt, rl, [o], nb_partants) for o in all_odds
+            ]
+            return float(np.mean(preds))
+
+        if bt in ("E_COUPLE_GAGNANT", "E_COUPLE_PLACE", "E_DEUX_SUR_QUATRE"):
+            if not a_odds:
+                combos = list(itertools.combinations(b_odds, 2))
+            elif not b_odds:
+                combos = list(itertools.combinations(a_odds, 2))
+            else:
+                combos = [(b, a) for b in b_odds for a in a_odds]
+            if not combos:
+                return self.estimate_payout(bt, all_odds, nb_partants, rank_label=rl)
+            if len(combos) <= _MAX_ENUM_SUBCOMBOS:
+                preds = [
+                    self._predict_single_combo(bt, rl, c, nb_partants) for c in combos
+                ]
+                return float(np.mean(preds))
+            return self._predict_single_combo(
+                bt, rl, sorted(all_odds)[:2], nb_partants
+            )
+
+        if bt in ("E_QUINTE_PLUS", "SUPER_PICK_5"):
+            if not a_odds and len(b_odds) > 5:
+                eff_b, eff_a = [], b_odds
+            elif not b_odds and len(a_odds) >= 5:
+                eff_b, eff_a = [], a_odds
+            elif len(b_odds) == 5 and not a_odds:
+                eff_b, eff_a = b_odds, []
+            else:
+                eff_b, eff_a = b_odds, a_odds
+
+            k = _tier_combo_size(bt, rl)
+            n_b = len(eff_b)
+            n_a = len(eff_a)
+            r = max(0, 5 - n_b)
+
+            if n_b + n_a <= k or n_a < r:
+                return self.estimate_payout(bt, all_odds, nb_partants, rank_label=rl)
+
+            if k == 5:
+                if math.comb(n_a, r) <= _MAX_ENUM_SUBCOMBOS:
+                    preds = [
+                        self._predict_single_combo(
+                            bt, rl, tuple(eff_b) + tail, nb_partants
+                        )
+                        for tail in itertools.combinations(eff_a, r)
+                    ]
+                    return float(np.mean(preds))
+                return self.estimate_payout(bt, all_odds, nb_partants, rank_label=rl)
+
+            j_lo = max(0, k - r)
+            j_hi = min(k, n_b)
+            total_subsets = sum(
+                math.comb(n_b, j) * math.comb(n_a, k - j)
+                for j in range(j_lo, j_hi + 1)
+                if k - j <= n_a
+            )
+            if total_subsets == 0:
+                return self.estimate_payout(bt, all_odds, nb_partants, rank_label=rl)
+            if total_subsets <= _MAX_ENUM_SUBCOMBOS:
+                preds = [
+                    self._predict_single_combo(bt, rl, b_sub + a_sub, nb_partants)
+                    for j in range(j_lo, j_hi + 1)
+                    if k - j <= n_a
+                    for b_sub in itertools.combinations(eff_b, j)
+                    for a_sub in itertools.combinations(eff_a, k - j)
+                ]
+                return float(np.mean(preds))
+            return self.estimate_payout(bt, all_odds, nb_partants, rank_label=rl)
+
+        return self.estimate_payout(bt, all_odds, nb_partants, rank_label=rl)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize estimator state to a JSON-compatible dict."""

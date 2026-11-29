@@ -38,6 +38,8 @@ RACES_SCHEMA = pa.schema(
         ("nb_partants_declares", pa.int64()),
         ("surface", pa.string()),
         ("terrain", pa.string()),
+        ("categorie_particularite", pa.string()),
+        ("mode_depart", pa.string()),
         ("statut", pa.string()),
         ("is_quinte", pa.bool_()),
         ("is_pick5", pa.bool_()),
@@ -56,6 +58,8 @@ PARTICIPANTS_SCHEMA = pa.schema(
         ("allocation", pa.float64()),
         ("surface", pa.string()),
         ("terrain", pa.string()),
+        ("categorie_particularite", pa.string()),
+        ("mode_depart", pa.string()),
         ("is_quinte", pa.bool_()),
         ("is_pick5", pa.bool_()),
         ("nb_partants_effectifs", pa.int64()),
@@ -220,6 +224,10 @@ def _merge_course_details(race_meta: dict[str, Any], raw_course: dict[str, Any] 
         race_meta["terrain"] = terrain
     if not race_meta.get("corde") and raw_course.get("corde"):
         race_meta["corde"] = raw_course["corde"]
+    if raw_course.get("categorieParticularite"):
+        race_meta["categorie_particularite"] = raw_course["categorieParticularite"]
+    if raw_course.get("modeDepart"):
+        race_meta["mode_depart"] = raw_course["modeDepart"]
 
 
 def _is_partition_complete(day_dir: Path) -> bool:
@@ -229,6 +237,7 @@ def _is_partition_complete(day_dir: Path) -> bool:
 
 
 def _ingest_single_day(client: PMUOnlineClient, day: date, day_dir: Path) -> None:
+    (day_dir / ".done").unlink(missing_ok=True)
     date_iso = day.isoformat()
     date_str = day.strftime("%d%m%Y")
 

@@ -36,6 +36,7 @@ from core.ingestion.parsers import (
     parse_programme,
 )
 from core.ingestion.pmu_client import PMUOnlineClient
+from core.ingestion.store import _merge_course_details
 from core.models.simulator import RaceSimulator
 from core.models.stage1 import Stage1Model
 from core.models.stage2 import Stage2Calibrator
@@ -146,31 +147,6 @@ def _compute_entropy_readability(probs: Sequence[float]) -> tuple[float, float]:
     h = float(-np.sum(p * np.log(p)))
     h_norm = float(np.clip(h / math.log(float(n)), 0.0, 1.0))
     return h_norm, float(1.0 - h_norm)
-
-
-def _merge_course_details(race_meta: dict[str, Any], raw_course: dict[str, Any] | None) -> None:
-    if not isinstance(raw_course, dict):
-        return
-    surface = raw_course.get("typePiste") or raw_course.get("surface")
-    penetrometre = raw_course.get("penetrometre")
-    if isinstance(penetrometre, dict):
-        terrain = penetrometre.get("intitule")
-    elif penetrometre:
-        terrain = str(penetrometre)
-    else:
-        terrain = None
-    terrain = terrain or raw_course.get("terrain") or raw_course.get("etatTerrain")
-
-    if surface:
-        race_meta["surface"] = surface
-    if terrain:
-        race_meta["terrain"] = terrain
-    if not race_meta.get("corde") and raw_course.get("corde"):
-        race_meta["corde"] = raw_course["corde"]
-    if raw_course.get("categorieParticularite"):
-        race_meta["categorie_particularite"] = raw_course["categorieParticularite"]
-    if raw_course.get("modeDepart"):
-        race_meta["mode_depart"] = raw_course["modeDepart"]
 
 
 def _load_prior_history(history_dir: Path | None, date_iso: str) -> pd.DataFrame | None:
@@ -466,6 +442,8 @@ def _build_race_meta_from_course_fallback(
         "nb_partants_declares": raw_course.get("nombreDeclaresPartants"),
         "surface": raw_course.get("typePiste") or raw_course.get("surface"),
         "terrain": None,
+        "categorie_particularite": raw_course.get("categorieParticularite"),
+        "mode_depart": raw_course.get("modeDepart"),
         "statut": raw_course.get("statut"),
         "is_quinte": bool(bet_types & {"E_QUINTE_PLUS", "QUINTE_PLUS"}),
         "is_pick5": bool(bet_types & {"E_PICK5", "PICK5", "SUPER_PICK_5"}),
@@ -550,12 +528,6 @@ def analyze_race(
         raise ValueError(
             f"No active starters found for {date_clean} R{reunion_num}C{course_num}."
         )
-
-    for row in part_rows:
-        if "categorie_particularite" in race_meta:
-            row["categorie_particularite"] = race_meta["categorie_particularite"]
-        if "mode_depart" in race_meta:
-            row["mode_depart"] = race_meta["mode_depart"]
 
     raw_perfs = pmu.get_performances_detaillees(
         date_str, reunion_num, course_num, use_cache=use_static_cache
@@ -931,7 +903,8 @@ def simulate_ticket(
         else:
             used_model_odds_fallback = True
             runner_odds[num] = 1.0 / max(win_probs.get(num, 0.01), 0.01)
-    sel_odds = [runner_odds[num] for num in sel_ids]
+    base_odds = [runner_odds[num] for num in base_list]
+    assoc_odds = [runner_odds[num] for num in assoc_list]
 
     est = (
         payout_estimator
@@ -954,11 +927,15 @@ def simulate_ticket(
             mu = float(exp_combos.get(sim_key, 0.0))
             if mu <= 0.0:
                 continue
-            pay = est.estimate_payout(bt, sel_odds, nb_partants, rank_label=rank_label)
+            pay = est.estimate_ticket_tier_payout(
+                bt, rank_label, base_odds, assoc_odds, nb_partants
+            )
             expected_payout += flexi_val * mu * pay
     else:
         mu = float(exp_combos.get("hit", 0.0))
-        pay = est.estimate_payout(bt, sel_odds, nb_partants, rank_label="WIN")
+        pay = est.estimate_ticket_tier_payout(
+            bt, "WIN", base_odds, assoc_odds, nb_partants
+        )
         expected_payout = flexi_val * mu * pay
 
     expected_roi = (
