@@ -186,10 +186,24 @@ def settle_ticket(candidate: BetCandidate, race_payouts: pd.DataFrame) -> float:
                 frozenset((b, a)) for b in candidate.bases for a in candidate.associes
             }
         total = 0.0
-        for _, combo, pay in matching_rows:
-            cset = frozenset(combo)
-            if len(cset) == 2 and cset in ticket_pairs:
-                total += n_units * flexi * pay
+        if bt == "E_DEUX_SUR_QUATRE":
+            paid_pairs: set[frozenset[int]] = set()
+            for _, combo, pay in matching_rows:
+                cset = frozenset(combo)
+                if len(cset) == 2:
+                    if cset in ticket_pairs and cset not in paid_pairs:
+                        paid_pairs.add(cset)
+                        total += n_units * flexi * pay
+                elif len(cset) >= 3:
+                    for pair in ticket_pairs:
+                        if pair not in paid_pairs and pair.issubset(cset):
+                            paid_pairs.add(pair)
+                            total += n_units * flexi * pay
+        else:
+            for _, combo, pay in matching_rows:
+                cset = frozenset(combo)
+                if len(cset) == 2 and cset in ticket_pairs:
+                    total += n_units * flexi * pay
         return float(total)
 
     if bt == "SUPER_PICK_5":
@@ -660,10 +674,19 @@ class BetDecisionEngine:
                 f"p_hit {best.p_hit * 100:.1f} %)"
             )
 
-        # Pick best non-qualifying ticket for transparent trace
+        # Pick best non-qualifying ticket for transparent trace.
+        # Only use risk_adjusted_score when expected_roi > 0; for non-positive EV
+        # tickets, dividing by sqrt(variance) would improperly favor high-variance longshots.
         hit_ok = [t for t in tickets if t.p_hit >= min_p_hit]
         pool = hit_ok if hit_ok else tickets
-        best = max(pool, key=lambda t: (t.risk_adjusted_score, t.expected_roi, t.p_hit))
+        pos_ev_pool = [t for t in pool if t.expected_roi > 0.0]
+        if pos_ev_pool:
+            best = max(
+                pos_ev_pool,
+                key=lambda t: (t.risk_adjusted_score, t.expected_roi, t.p_hit),
+            )
+        else:
+            best = max(pool, key=lambda t: (t.expected_roi, t.p_hit))
         if best.p_hit < min_p_hit:
             reason = (
                 f"Probabilité de succès insuffisante ({best.p_hit * 100:.1f} % "
@@ -1069,21 +1092,23 @@ class BetDecisionEngine:
                     "min_p_hit": float(best_cfg[1]),
                 }
 
-        # Step 2: Global selectivity tuning toward SELECTIVITY_BOUNDS = (0.20, 0.35)
+        # Step 2: Post-arbitration ROI/guardrail enforcement & global selectivity tuning
         active_types = [bt for bt in ALL_BET_TYPES if bt not in new_disabled]
 
-        def _simulate_global(delta: float) -> tuple[int, float, float, dict[str, dict[str, float]]]:
+        def _simulate_global(
+            delta: float, enabled_types: list[str]
+        ) -> tuple[int, float, float, dict[str, dict[str, float]]]:
             n_bet = 0
             tot_staked = 0.0
             tot_ret = 0.0
-            bt_counts: dict[str, int] = {bt: 0 for bt in active_types}
-            bt_hits: dict[str, int] = {bt: 0 for bt in active_types}
-            bt_staked: dict[str, float] = {bt: 0.0 for bt in active_types}
-            bt_ret: dict[str, float] = {bt: 0.0 for bt in active_types}
+            bt_counts: dict[str, int] = {bt: 0 for bt in enabled_types}
+            bt_hits: dict[str, int] = {bt: 0 for bt in enabled_types}
+            bt_staked: dict[str, float] = {bt: 0.0 for bt in enabled_types}
+            bt_ret: dict[str, float] = {bt: 0.0 for bt in enabled_types}
 
             for r_idx in range(n_races):
                 best_pair: tuple[_EvaluatedTicket, float] | None = None
-                for bt in active_types:
+                for bt in enabled_types:
                     lst = precomputed[bt][r_idx]
                     if not lst:
                         continue
@@ -1131,7 +1156,7 @@ class BetDecisionEngine:
             cov = n_bet / float(n_races)
             overall_roi = (tot_ret - tot_staked) / tot_staked if tot_staked > 0.0 else 0.0
             bt_metrics: dict[str, dict[str, float]] = {}
-            for bt in active_types:
+            for bt in enabled_types:
                 cnt = bt_counts[bt]
                 bt_metrics[bt] = {
                     "n_bets": float(cnt),
@@ -1139,6 +1164,36 @@ class BetDecisionEngine:
                     "roi": (bt_ret[bt] - bt_staked[bt]) / bt_staked[bt] if bt_staked[bt] > 0.0 else 0.0,
                 }
             return n_bet, cov, overall_roi, bt_metrics
+
+        def _families_valid(bt_m: dict[str, dict[str, float]]) -> bool:
+            return all(
+                (
+                    m["n_bets"] == 0
+                    or (m["roi"] > 0.0 and m["hit_rate"] >= HIT_RATE_GUARDRAILS[bt])
+                )
+                for bt, m in bt_m.items()
+            )
+
+        # Prune any active family whose post-arbitration T2 realized ROI <= 0 or hit rate < guardrail
+        while active_types:
+            base_n_bet, base_cov, base_roi, base_bt_metrics = _simulate_global(0.0, active_types)
+            failing = [
+                bt
+                for bt, m in base_bt_metrics.items()
+                if m["n_bets"] > 0
+                and (m["roi"] <= 0.0 or m["hit_rate"] < HIT_RATE_GUARDRAILS[bt])
+            ]
+            if not failing:
+                break
+            worst_bt = min(
+                failing,
+                key=lambda bt: (
+                    base_bt_metrics[bt]["roi"],
+                    base_bt_metrics[bt]["hit_rate"] - HIT_RATE_GUARDRAILS[bt],
+                ),
+            )
+            active_types.remove(worst_bt)
+            new_disabled.add(worst_bt)
 
         cov_lo, cov_hi = SELECTIVITY_BOUNDS
         cov_mid = 0.5 * (cov_lo + cov_hi)
@@ -1149,7 +1204,7 @@ class BetDecisionEngine:
             return min(abs(cov - cov_lo), abs(cov - cov_hi))
 
         best_delta = 0.0
-        base_n_bet, base_cov, base_roi, base_bt_metrics = _simulate_global(0.0)
+        base_n_bet, base_cov, base_roi, base_bt_metrics = _simulate_global(0.0, active_types)
         best_global = (base_n_bet, base_cov, base_roi, base_bt_metrics)
 
         if active_types and _cov_distance(base_cov) > 0.0:
@@ -1181,15 +1236,11 @@ class BetDecisionEngine:
             best_dist = _cov_distance(base_cov)
 
             for d in deltas:
-                n_b, cov, roi, bt_m = _simulate_global(d)
+                n_b, cov, roi, bt_m = _simulate_global(d, active_types)
                 if n_b < min_global_bets or roi <= 0.0:
                     continue
-                # Ensure active bet types that still fire respect hit-rate guardrails
-                guardrails_ok = all(
-                    (m["n_bets"] == 0 or m["hit_rate"] >= HIT_RATE_GUARDRAILS[bt])
-                    for bt, m in bt_m.items()
-                )
-                if not guardrails_ok:
+                # Ensure every firing active bet type preserves positive ROI and hit-rate guardrail
+                if not _families_valid(bt_m):
                     continue
                 dist = _cov_distance(cov)
                 if dist < best_dist - 1e-9 or (
@@ -1205,7 +1256,41 @@ class BetDecisionEngine:
             for bt in active_types:
                 eff_m = round(max(0.005, new_ev_margins[bt] + best_delta), 4)
                 new_ev_margins[bt] = eff_m
-                per_bet_summary[bt]["ev_margin"] = eff_m
+
+        # Refresh per_bet_summary with final realized post-offset / post-arbitration metrics
+        final_bt_metrics = best_global[3]
+        for bt in ALL_BET_TYPES:
+            prev = per_bet_summary[bt]
+            standalone_n = int(prev["n_bets"])
+            standalone_hr = float(prev["hit_rate"])
+            standalone_roi = float(prev["roi"])
+            if bt in new_disabled:
+                per_bet_summary[bt] = {
+                    "enabled": False,
+                    "n_eligible": int(prev["n_eligible"]),
+                    "n_bets": 0,
+                    "hit_rate": 0.0,
+                    "roi": 0.0,
+                    "ev_margin": float(new_ev_margins[bt]),
+                    "min_p_hit": float(new_min_p[bt]),
+                    "standalone_n_bets": standalone_n,
+                    "standalone_hit_rate": standalone_hr,
+                    "standalone_roi": standalone_roi,
+                }
+            else:
+                realized = final_bt_metrics.get(bt, {"n_bets": 0.0, "hit_rate": 0.0, "roi": 0.0})
+                per_bet_summary[bt] = {
+                    "enabled": True,
+                    "n_eligible": int(prev["n_eligible"]),
+                    "n_bets": int(realized["n_bets"]),
+                    "hit_rate": float(realized["hit_rate"]),
+                    "roi": float(realized["roi"]),
+                    "ev_margin": float(new_ev_margins[bt]),
+                    "min_p_hit": float(new_min_p[bt]),
+                    "standalone_n_bets": standalone_n,
+                    "standalone_hit_rate": standalone_hr,
+                    "standalone_roi": standalone_roi,
+                }
 
         self.ev_margins = new_ev_margins
         self.min_p_hit = new_min_p

@@ -537,4 +537,229 @@ def test_calibrate_on_t2_selectivity_targets_coverage_band():
     assert roi > 0.0
     assert "E_SIMPLE_PLACE" not in engine.disabled_bet_types
     assert "E_SIMPLE_GAGNANT" in engine.disabled_bet_types
+    # Verify per_bet_type summary reflects final post-offset realized bets, not stale Step 1 counts
+    assert engine.t2_calibration_summary["global_margin_offset"] > 0.0
+    sp_post = engine.t2_calibration_summary["per_bet_type"]["E_SIMPLE_PLACE"]
+    assert sp_post["n_bets"] == engine.t2_calibration_summary["n_races_bet"]
+    assert sp_post["roi"] == pytest.approx(roi, rel=1e-9)
+    assert sp_post["standalone_n_bets"] > sp_post["n_bets"]
+
+
+def test_settle_ticket_deux_sur_quatre_four_horse_pmu_row_and_dead_heat():
+    # Official PMU.fr E_DEUX_SUR_QUATRE reports a single 4-horse combinaison row [1st, 2nd, 3rd, 4th]
+    payouts_4h = pd.DataFrame(
+        [
+            {
+                "race_id": "R1",
+                "bet_type": "E_DEUX_SUR_QUATRE",
+                "rank_label": "WIN",
+                "combinaison": [1, 2, 3, 4],
+                "payout_per_base_eur": 9.5,
+                "mise_base_eur": 3.0,
+            }
+        ]
+    )
+
+    # 2-horse unitaire scaled to 9€ (3 base units of 3€) -> 3 * 9.5 = 28.5€
+    cand_unit = BetCandidate(
+        bet_type="E_DEUX_SUR_QUATRE",
+        bases=[1, 4],
+        associes=[],
+        flexi=1.0,
+        ticket_cost=9.0,
+        p_hit=0.45,
+        expected_payout=10.0,
+        expected_roi=0.11,
+        risk_adjusted_score=0.2,
+        status="RECOMMENDED",
+        reason="test",
+    )
+    assert settle_ticket(cand_unit, payouts_4h) == pytest.approx(28.5)
+
+    # 3-horse combiné (3 pairs * 3€ = 9€, 1 unit) with all 3 horses in Top-4 -> 3 * 9.5 = 28.5€
+    cand_comb3 = BetCandidate(
+        bet_type="E_DEUX_SUR_QUATRE",
+        bases=[1, 2, 3],
+        associes=[],
+        flexi=1.0,
+        ticket_cost=9.0,
+        p_hit=0.65,
+        expected_payout=11.0,
+        expected_roi=0.22,
+        risk_adjusted_score=0.3,
+        status="RECOMMENDED",
+        reason="test",
+    )
+    assert settle_ticket(cand_comb3, payouts_4h) == pytest.approx(28.5)
+
+    # 3-horse combiné with only 2 horses in Top-4 -> 1 winning pair -> 9.5€
+    payouts_partial = pd.DataFrame(
+        [
+            {
+                "race_id": "R1",
+                "bet_type": "E_DEUX_SUR_QUATRE",
+                "rank_label": "WIN",
+                "combinaison": [1, 2, 7, 8],
+                "payout_per_base_eur": 9.5,
+                "mise_base_eur": 3.0,
+            }
+        ]
+    )
+    assert settle_ticket(cand_comb3, payouts_partial) == pytest.approx(9.5)
+
+    # Dead-heat duplicate 4-horse rows must not double-count overlapping pairs
+    payouts_dh = pd.DataFrame(
+        [
+            {
+                "race_id": "R1",
+                "bet_type": "E_DEUX_SUR_QUATRE",
+                "rank_label": "WIN",
+                "combinaison": [1, 2, 3, 4],
+                "payout_per_base_eur": 9.5,
+                "mise_base_eur": 3.0,
+            },
+            {
+                "race_id": "R1",
+                "bet_type": "E_DEUX_SUR_QUATRE",
+                "rank_label": "WIN",
+                "combinaison": [1, 2, 3, 5],
+                "payout_per_base_eur": 9.5,
+                "mise_base_eur": 3.0,
+            },
+        ]
+    )
+    assert settle_ticket(cand_comb3, payouts_dh) == pytest.approx(28.5)
+
+
+def test_calibrate_on_t2_post_arbitration_roi_enforcement_and_summary_sync():
+    """Post-arbitration pruning disables any family whose realized T2 ROI <= 0% and syncs summary."""
+    est = OnlinePayoutEstimator.default_fallback("ATTELE")
+    engine = BetDecisionEngine("ATTELE", est)
+
+    races_t2: list[dict] = []
+    payout_rows: list[dict] = []
+
+    # 18 races:
+    # - Races 0..11 (12 runners): E_COUPLE_PLACE on [1, 2] has higher risk-adjusted score than
+    #   E_SIMPLE_GAGNANT on [1], so E_COUPLE_PLACE wins arbitration. Runner #1 wins & [1, 2] places
+    #   on 10/12 races -> BOTH E_COUPLE_PLACE and E_SIMPLE_GAGNANT pass Step 1 standalone!
+    # - Races 12..17 (6 runners): E_COUPLE_PLACE is ineligible (< 8 runners), while E_SIMPLE_GAGNANT
+    #   on [1] has even higher p_hit (0.45 > 0.40) and EV (+116% > +80%) so Step 1 cannot filter them
+    #   out. Runner #1 NEVER wins on races 12..17 -> post-arbitration realized ROI for E_SIMPLE_GAGNANT
+    #   is -100%, so Step 2 pruning MUST disable E_SIMPLE_GAGNANT!
+    for idx in range(18):
+        rid = f"2026-10-{(idx % 28) + 1:02d}_R1_C{(idx % 6) + 1}"
+        if idx < 12:
+            probs = [0.40, 0.30, 0.08, 0.05, 0.04, 0.03, 0.025, 0.02, 0.02, 0.015, 0.01, 0.01]
+            odds = [4.5, 4.5, 10.0, 14.0, 18.0, 22.0, 28.0, 32.0, 36.0, 42.0, 50.0, 60.0]
+            nb = 12
+        else:
+            probs = [0.45, 0.20, 0.15, 0.10, 0.06, 0.04]
+            odds = [4.8, 5.0, 7.0, 10.0, 16.0, 25.0]
+            nb = 6
+
+        runners = pd.DataFrame(
+            [
+                {"num_pmu": i + 1, "p_active": p, "cote_active": o}
+                for i, (p, o) in enumerate(zip(probs, odds))
+            ]
+        )
+        sim = RaceSimulator(dict(zip(runners["num_pmu"], runners["p_active"])), n_draws=3000, seed=300 + idx)
+        races_t2.append(
+            {
+                "race_meta": {
+                    "race_id": rid,
+                    "nb_partants": nb,
+                    "is_quinte": False,
+                    "is_pick5": False,
+                    "mode": "PREPARATION",
+                },
+                "runners_df": runners,
+                "simulator": sim,
+            }
+        )
+
+        if idx < 10:
+            payout_rows.append(
+                {"race_id": rid, "bet_type": "E_SIMPLE_GAGNANT", "rank_label": "WIN", "combinaison": [1], "payout_per_base_eur": 4.5, "mise_base_eur": 1.0}
+            )
+            payout_rows.append(
+                {"race_id": rid, "bet_type": "E_COUPLE_PLACE", "rank_label": "WIN", "combinaison": [1, 2], "payout_per_base_eur": 4.5, "mise_base_eur": 1.0}
+            )
+        else:
+            winner_num = 12 if nb == 12 else 6
+            payout_rows.append(
+                {"race_id": rid, "bet_type": "E_SIMPLE_GAGNANT", "rank_label": "WIN", "combinaison": [winner_num], "payout_per_base_eur": 30.0, "mise_base_eur": 1.0}
+            )
+            if nb == 12:
+                payout_rows.append(
+                    {"race_id": rid, "bet_type": "E_COUPLE_PLACE", "rank_label": "WIN", "combinaison": [11, 12], "payout_per_base_eur": 40.0, "mise_base_eur": 1.0}
+                )
+
+    engine.calibrate_on_t2(races_t2, pd.DataFrame(payout_rows), budget_eur=10.0)
+    summary = engine.t2_calibration_summary
+    per_bt = summary["per_bet_type"]
+
+    # E_SIMPLE_GAGNANT passed Step 1 standalone, then must be pruned post-arbitration
+    assert per_bt["E_SIMPLE_GAGNANT"]["standalone_roi"] > 0.0
+    assert per_bt["E_SIMPLE_GAGNANT"]["standalone_n_bets"] > 0
+    assert "E_SIMPLE_GAGNANT" in engine.disabled_bet_types
+    assert per_bt["E_SIMPLE_GAGNANT"]["enabled"] is False
+    assert per_bt["E_SIMPLE_GAGNANT"]["n_bets"] == 0
+
+    # E_COUPLE_PLACE remains enabled and profitable
+    assert "E_COUPLE_PLACE" not in engine.disabled_bet_types
+    assert per_bt["E_COUPLE_PLACE"]["enabled"] is True
+    assert per_bt["E_COUPLE_PLACE"]["roi"] > 0.0
+
+    # Every active family that fired must have strictly positive realized ROI and meet hit-rate guardrail
+    for bt, metrics in per_bt.items():
+        if metrics["enabled"] and metrics["n_bets"] > 0:
+            assert metrics["roi"] > 0.0
+            assert metrics["hit_rate"] >= HIT_RATE_GUARDRAILS[bt]
+        if not metrics["enabled"]:
+            assert metrics["n_bets"] == 0
+            assert metrics["roi"] == 0.0
+
+    # Realized post-arbitration per-family counts must sum exactly to n_races_bet
+    total_per_bt_bets = sum(m["n_bets"] for m in per_bt.values())
+    assert total_per_bt_bets == summary["n_races_bet"]
+    assert summary["n_races_bet"] > 0
+    assert summary["overall_roi"] > 0.0
+
+
+def test_negative_ev_fallback_trace_prefers_near_breakeven_favorite_over_high_variance_longshot():
+    """Rejected trace must surface the closest-to-breakeven candidate, not a high-variance longshot."""
+    est = OnlinePayoutEstimator.default_fallback("PLAT")
+    engine = BetDecisionEngine("PLAT", est)
+    engine.ev_margins = {bt: 0.05 for bt in BASE_STAKES}
+    engine.disabled_bet_types = {"E_SIMPLE_PLACE", "E_COUPLE_GAGNANT"}
+
+    # All runners have negative EV on E_SIMPLE_GAGNANT:
+    # Runner #1: p=0.40, odds=2.20 -> expected_roi = -0.12 (low variance -> more negative Sharpe)
+    # Runner #6: p=0.01, odds=50.0 -> expected_roi = -0.50 (huge variance -> Sharpe closer to 0)
+    probs = [0.40, 0.25, 0.18, 0.10, 0.06, 0.01]
+    odds = [2.20, 3.00, 4.00, 7.00, 10.0, 50.0]
+    runners = pd.DataFrame(
+        [
+            {"num_pmu": i + 1, "p_active": p, "cote_active": o}
+            for i, (p, o) in enumerate(zip(probs, odds))
+        ]
+    )
+    sim = RaceSimulator(dict(zip(runners["num_pmu"], runners["p_active"])), n_draws=20_000, seed=42)
+    race_meta = {
+        "race_id": "R_NEG_EV",
+        "nb_partants": 6,
+        "is_quinte": False,
+        "is_pick5": False,
+        "mode": "PREPARATION",
+    }
+
+    cands, rec = engine.evaluate_race(race_meta, runners, sim, budget_eur=10.0)
+    assert rec.bet_type == "NO_BET"
+    sg_cand = next(c for c in cands if c.bet_type == "E_SIMPLE_GAGNANT")
+    assert sg_cand.status == "REJECTED"
+    assert sg_cand.bases == [1]
+    assert sg_cand.expected_roi > -0.20
+
 
