@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pmu-turf-decision-engine"
+version = "0.1.0"
+description = "Leak-free PMU.fr online decision-support engine for Trot Attelé and Plat"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.6",
+    "pandas>=2.2",
+    "pyarrow>=15",
+    "numpy>=1.26",
+    "scipy>=1.12",
+    "scikit-learn>=1.4",
+    "lightgbm>=4.3",
+    "shap>=0.45",
+    "requests>=2.31",
+    "streamlit>=1.35",
+    "pytest>=8.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["core*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
