@@ -279,6 +279,14 @@ def _ingest_single_day(client: PMUOnlineClient, day: date, day_dir: Path) -> Non
         _write_parquet_atomic(day_dir / f"{table_name}.parquet", table)
 
     _write_marker_atomic(day_dir / ".done", f"{date_iso}\n")
+    logger.info(
+        "Ingested %s: %d races, %d participants, %d past_perfs, %d payouts",
+        date_iso,
+        len(races),
+        len(participants),
+        len(past_perfs),
+        len(payouts),
+    )
 
 
 def _consolidate_tables(out_dir: Path) -> dict[str, Path]:
@@ -313,10 +321,12 @@ def ingest_date_range(
 
     days = _iter_dates(start_date, end_date)
     updated = 0
-    for day in days:
+    total_days = len(days)
+    for idx, day in enumerate(days, start=1):
         day_dir = daily_root / day.isoformat()
         if resume and _is_partition_complete(day_dir):
             continue
+        logger.info("[%d/%d] Processing %s ...", idx, total_days, day.isoformat())
         _ingest_single_day(client, day, day_dir)
         updated += 1
 
@@ -365,6 +375,18 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Re-ingest dates even if their daily partition is already marked complete.",
     )
+    parser.add_argument(
+        "--sleep-min",
+        type=float,
+        default=0.4,
+        help="Minimum polite sleep in seconds between API requests (default: 0.4).",
+    )
+    parser.add_argument(
+        "--sleep-max",
+        type=float,
+        default=0.9,
+        help="Maximum polite sleep in seconds between API requests (default: 0.9).",
+    )
     return parser
 
 
@@ -375,7 +397,11 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    client = PMUOnlineClient(cache_dir=args.cache_dir, snapshot_dir=args.snapshot_dir)
+    client = PMUOnlineClient(
+        cache_dir=args.cache_dir,
+        snapshot_dir=args.snapshot_dir,
+        sleep_range=(args.sleep_min, args.sleep_max),
+    )
     paths = ingest_date_range(
         client=client,
         start_date=args.start,
