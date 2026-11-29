@@ -530,4 +530,95 @@ def test_client_returns_none_when_retries_exhausted(tmp_path: Path):
         max_retries=2,
     )
     assert client.get_course("29112026", 1, 1, use_cache=False) is None
+    assert client.last_request_failed is True
     assert session.get.call_count == 3
+
+
+def test_live_pmu_internet_quirks_arrivee_definitive_itshim_super_pick5_and_np():
+    # 1. ARRIVEE_DEFINITIVE_COMPLETE & E_SUPER_PICK5
+    prog = {
+        "programme": {
+            "reunions": [
+                {
+                    "pays": {"code": "FRA"},
+                    "numOfficiel": 4,
+                    "hippodrome": {"libelleCourt": "PORNICHET"},
+                    "courses": [
+                        {
+                            "numOrdre": 9,
+                            "discipline": "PLAT",
+                            "statut": "ARRIVEE_DEFINITIVE_COMPLETE",
+                            "distance": 1700,
+                            "paris": [{"typePari": "E_SUPER_PICK5"}],
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+    races = parse_programme(prog, "2026-11-27", finished_only=True)
+    assert len(races) == 1 and races[0]["is_pick5"] is True
+
+    # 2. itsHim, oeillere (singular), poidsJockey
+    perfs = {
+        "participants": [
+            {
+                "numPmu": 10,
+                "coursesCourues": [
+                    {
+                        "date": 1793919600000,
+                        "discipline": "PLAT",
+                        "distance": 1700,
+                        "participants": [
+                            {"numPmu": 10, "itsHim": False, "poidsJockey": 60.0, "oeillere": None},
+                            {"numPmu": 3, "itsHim": True, "poidsJockey": 54.5, "oeillere": "OEILLERES_AUSTRALIENNES", "place": {"place": 2}},
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    parsed_perfs = parse_performances_detaillees(perfs, "2026-11-27_R4_C9")
+    assert len(parsed_perfs) == 1
+    assert parsed_perfs[0]["place_arrivee"] == 2
+    assert parsed_perfs[0]["handicap_poids"] == 54.5
+    assert parsed_perfs[0]["oeilleres"] == "OEILLERES_AUSTRALIENNES"
+
+    # 3. Online INTERNET rapports: skip NP/Tirelire/Super Désordre/Ordre on E_SUPER_PICK5, normalize 2€ -> 1€
+    rapports = [
+        {
+            "typePari": "E_QUINTE_PLUS",
+            "miseBase": 200,
+            "rapports": [
+                {"libelle": "e-Quinté+ Ordre + Tirelire", "combinaison": "4-8-10-3-14", "dividendePourUneMiseDeBase": 1300140},
+                {"libelle": "e-Quinté+ Ordre", "combinaison": "4-8-10-3-14", "dividendePourUneMiseDeBase": 466800},
+                {"libelle": "e-Bonus 4sur5", "combinaison": "4-8-10-3", "dividendePourUneMiseDeBase": 280},
+            ],
+        },
+        {
+            "typePari": "E_DEUX_SUR_QUATRE",
+            "miseBase": 300,
+            "rapports": [
+                {"libelle": "e-2sur4", "combinaison": "4-8", "dividendePourUneMiseDeBase": 1020},
+                {"libelle": "e-2sur4 1 NP", "combinaison": "4-NP", "dividendePourUneMiseDeBase": 450},
+            ],
+        },
+        {
+            "typePari": "E_SUPER_PICK5",
+            "miseBase": 200,
+            "rapports": [
+                {"libelle": "e-Super Pick5 Ordre", "combinaison": "10-8-9-6-1", "dividendePourUneMiseDeBase": 4321620},
+                {"libelle": "e-Super Pick5 Super Désordre", "combinaison": "10-8-9-1-6", "dividendePourUneMiseDeBase": 505780},
+                {"libelle": "e-Super Pick5 Désordre", "combinaison": "10-8-9-6-1", "dividendePourUneMiseDeBase": 189660},
+                {"libelle": "e-Super Pick5 1NP", "combinaison": "10-8-9-6-NP", "dividendePourUneMiseDeBase": 94820},
+            ],
+        },
+    ]
+    parsed_raps = parse_rapports_definitifs(rapports, "2026-11-27_R1_C4")
+    q_ordre = [p for p in parsed_raps if p["bet_type"] == "E_QUINTE_PLUS" and p["rank_label"] == "ORDRE"]
+    assert len(q_ordre) == 1 and q_ordre[0]["payout_per_base_eur"] == pytest.approx(4668.0)
+    d2s4 = [p for p in parsed_raps if p["bet_type"] == "E_DEUX_SUR_QUATRE"]
+    assert len(d2s4) == 1 and d2s4[0]["combinaison"] == [4, 8]
+    p5 = [p for p in parsed_raps if p["bet_type"] == "SUPER_PICK_5"]
+    assert len(p5) == 1 and p5[0]["rank_label"] == "WIN" and p5[0]["payout_per_base_eur"] == pytest.approx(948.3)
+    assert p5[0]["mise_base_eur"] == pytest.approx(1.0)

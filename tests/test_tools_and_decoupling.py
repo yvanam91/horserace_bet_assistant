@@ -509,7 +509,7 @@ def test_list_races_and_analyze_race_end_to_end_with_mocked_client(tmp_path: Pat
     routes = {
         f"/programme/{date_str}": programme_payload,
         f"/programme/{date_str}/R1/C1": course_payload,
-        f"/programme/{date_str}/R1/C1/participants": {"participants": raw_participants},
+        f"/programme/{date_str}/R1/C1/participants?specialisation=INTERNET": {"participants": raw_participants},
         f"/programme/{date_str}/R1/C1/performances-detaillees/pretty": perfs_payload,
     }
     session = _MockPMUSession(routes)
@@ -583,7 +583,10 @@ def test_list_races_and_analyze_race_end_to_end_with_mocked_client(tmp_path: Pat
     assert all(r.p_predepart is not None for r in rep_pre.runners)
     assert np.isclose(sum(r.p_predepart or 0.0 for r in rep_pre.runners), 1.0, atol=1e-5)
     # Participants endpoint must have bypassed cache on PRE_DEPART
-    assert any(c.endswith("/participants") for c in session.calls[calls_before_pre:])
+    assert any(
+        c.endswith("/participants?specialisation=INTERNET")
+        for c in session.calls[calls_before_pre:]
+    )
     snapshots = list((tmp_path / "snapshots").glob("*.json"))
     assert len(snapshots) == 1
 
@@ -616,7 +619,10 @@ def test_list_races_and_analyze_race_end_to_end_with_mocked_client(tmp_path: Pat
         n_draws=2_000,
     )
     assert rep_refreshed.race_meta.mode == "PREPARATION"
-    assert any(c.endswith("/participants") for c in session.calls[calls_before_refresh:])
+    assert any(
+        c.endswith("/participants?specialisation=INTERNET")
+        for c in session.calls[calls_before_refresh:]
+    )
     assert len(list((tmp_path / "snapshots").glob("*.json"))) == 2
 
     # 5. Non-FRA race (BEL R2C1) in programme must raise ValueError and not bypass via course fallback
@@ -817,7 +823,7 @@ def test_analyze_race_preparation_blocks_cote_live_from_d4_1re_fois_outsider(tmp
     routes = {
         f"/programme/{date_str}": programme_payload,
         f"/programme/{date_str}/R1/C1": course_payload,
-        f"/programme/{date_str}/R1/C1/participants": {"participants": raw_participants},
+        f"/programme/{date_str}/R1/C1/participants?specialisation=INTERNET": {"participants": raw_participants},
         f"/programme/{date_str}/R1/C1/performances-detaillees/pretty": perfs_payload,
     }
     session = _MockPMUSession(routes)

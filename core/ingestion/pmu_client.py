@@ -53,6 +53,7 @@ class PMUOnlineClient:
             )
         else:
             self.session = session
+        self.last_request_failed: bool = False
 
     def get_programme(self, date_str: str, use_cache: bool = True) -> dict | None:
         """Fetch daily race programme for ``date_str`` (``ddmmyyyy``)."""
@@ -80,11 +81,11 @@ class PMUOnlineClient:
         use_cache: bool = True,
         save_snapshot: bool = False,
     ) -> dict | None:
-        """Fetch race participants and odds; optionally persist a UTC-timestamped live snapshot."""
+        """Fetch race participants and online (INTERNET) odds; optionally persist a UTC-timestamped live snapshot."""
         snapshot_prefix = f"{date_str}_R{reunion}_C{course}" if save_snapshot else None
         return self._get_json(
-            endpoint=f"/programme/{date_str}/R{reunion}/C{course}/participants",
-            cache_key=f"participants_{date_str}_R{reunion}_C{course}",
+            endpoint=f"/programme/{date_str}/R{reunion}/C{course}/participants?specialisation=INTERNET",
+            cache_key=f"participants_internet_{date_str}_R{reunion}_C{course}",
             use_cache=use_cache,
             snapshot_prefix=snapshot_prefix,
         )
@@ -102,10 +103,10 @@ class PMUOnlineClient:
     def get_rapports_definitifs(
         self, date_str: str, reunion: int, course: int, use_cache: bool = True
     ) -> list[dict] | None:
-        """Fetch official online payouts (rapports définitifs) for a finished race."""
+        """Fetch official online (INTERNET) payouts (rapports définitifs) for a finished race."""
         return self._get_json(
-            endpoint=f"/programme/{date_str}/R{reunion}/C{course}/rapports-definitifs",
-            cache_key=f"rapports_{date_str}_R{reunion}_C{course}",
+            endpoint=f"/programme/{date_str}/R{reunion}/C{course}/rapports-definitifs?specialisation=INTERNET",
+            cache_key=f"rapports_internet_{date_str}_R{reunion}_C{course}",
             use_cache=use_cache,
         )
 
@@ -137,6 +138,7 @@ class PMUOnlineClient:
         return data
 
     def _request_with_retries(self, url: str) -> Any | None:
+        self.last_request_failed = False
         for attempt in range(self.max_retries + 1):
             try:
                 resp = self.session.get(url, timeout=self.timeout)
@@ -145,6 +147,7 @@ class PMUOnlineClient:
                 if attempt < self.max_retries:
                     self._backoff_sleep(attempt)
                     continue
+                self.last_request_failed = True
                 return None
 
             status = resp.status_code
@@ -153,6 +156,7 @@ class PMUOnlineClient:
                     return resp.json()
                 except ValueError as exc:
                     logger.warning("Invalid JSON from %s: %s", url, exc)
+                    self.last_request_failed = True
                     return None
             if status in (204, 404):
                 return None
@@ -162,7 +166,9 @@ class PMUOnlineClient:
                 continue
 
             logger.warning("HTTP %d from %s, giving up", status, url)
+            self.last_request_failed = True
             return None
+        self.last_request_failed = True
         return None
 
     def _polite_sleep(self) -> None:

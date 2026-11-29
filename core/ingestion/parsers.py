@@ -17,7 +17,10 @@ _BET_TYPE_ALIASES: dict[str, str] = {
     "E_PICK5": "SUPER_PICK_5",
     "PICK5": "SUPER_PICK_5",
     "SUPER_PICK5": "SUPER_PICK_5",
+    "E_SUPER_PICK5": "SUPER_PICK_5",
 }
+
+_FINISHED_STATUSES = frozenset({"FIN_COURSE", "ARRIVEE_DEFINITIVE_COMPLETE"})
 
 _RK_STR_RE = re.compile(r"^\s*(\d+)\s*'\s*(\d{1,2})\s*(?:''|\")\s*(\d{1,2})\s*$")
 
@@ -133,7 +136,7 @@ def parse_programme(
             if discipline not in DISCIPLINES:
                 continue
             statut = course.get("statut")
-            if finished_only and statut != "FIN_COURSE":
+            if finished_only and statut not in _FINISHED_STATUSES:
                 continue
 
             course_num = course.get("numOrdre")
@@ -145,7 +148,9 @@ def parse_programme(
                 p.get("typePari") for p in paris if isinstance(p, dict) and p.get("typePari")
             }
             is_quinte = bool(bet_types & {"E_QUINTE_PLUS", "QUINTE_PLUS"})
-            is_pick5 = bool(bet_types & {"E_PICK5", "PICK5", "SUPER_PICK_5"})
+            is_pick5 = bool(
+                bet_types & {"E_PICK5", "PICK5", "SUPER_PICK_5", "SUPER_PICK5", "E_SUPER_PICK5"}
+            )
 
             allocation = course.get("montantPrix")
             if allocation is None:
@@ -258,16 +263,20 @@ def parse_participants(raw: dict | None, race_meta: dict) -> list[dict]:
 
 def _select_runner_perf_entry(course: dict, num_pmu: int | None) -> dict:
     sub_parts = [sp for sp in (course.get("participants") or []) if isinstance(sp, dict)]
-    has_son_flag = False
+    has_identity_flag = False
     for sp in sub_parts:
-        if "sonNumPmu" in sp:
-            has_son_flag = True
-        if sp.get("sonNumPmu") is True:
+        if "itsHim" in sp or "sonNumPmu" in sp:
+            has_identity_flag = True
+        if sp.get("itsHim") is True or sp.get("sonNumPmu") is True:
             return sp
-    if has_son_flag or num_pmu is None:
+    if has_identity_flag or num_pmu is None:
         return {}
     for sp in sub_parts:
-        if sp.get("numPmu") == num_pmu and sp.get("sonNumPmu") is not False:
+        if (
+            sp.get("numPmu") == num_pmu
+            and sp.get("itsHim") is not False
+            and sp.get("sonNumPmu") is not False
+        ):
             return sp
     return {}
 
@@ -333,11 +342,20 @@ def parse_performances_detaillees(raw: dict | None, race_id: str) -> list[dict]:
                     "distance": course.get("distance"),
                     "allocation": allocation,
                     "deferre": runner_entry.get("deferre") or course.get("deferre"),
-                    "oeilleres": runner_entry.get("oeilleres") or course.get("oeilleres"),
+                    "oeilleres": (
+                        runner_entry.get("oeilleres")
+                        or runner_entry.get("oeillere")
+                        or course.get("oeilleres")
+                        or course.get("oeillere")
+                    ),
                     "handicap_poids": (
                         runner_entry.get("handicapPoids")
                         if runner_entry.get("handicapPoids") is not None
-                        else course.get("handicapPoids")
+                        else (
+                            runner_entry.get("poidsJockey")
+                            if runner_entry.get("poidsJockey") is not None
+                            else course.get("handicapPoids")
+                        )
                     ),
                     "place_arrivee": place_arrivee,
                     "reduction_km_sec": _parse_reduction_km_sec(rk_raw),
@@ -381,14 +399,46 @@ def parse_rapports_definitifs(
         for rapport in entry.get("rapports") or []:
             if not isinstance(rapport, dict):
                 continue
+            raw_combo = rapport.get("combinaison")
+            raw_libelle = rapport.get("libelle")
+            lib_norm = _normalize_ascii_lower(str(raw_libelle or ""))
+            # Skip non-partant substitute rows (e.g. "4-NP", "10-8-9-6-NP", "1 NP")
+            if isinstance(raw_combo, str) and "NP" in raw_combo.upper():
+                continue
+            if re.search(r"\b\d*\s*np\b", lib_norm):
+                continue
+            # Skip Tirelire jackpot row on Quinté+ so ORDRE is not duplicated
+            if bet_type == "E_QUINTE_PLUS" and "tirelire" in lib_norm:
+                continue
+            # On E_SUPER_PICK5 (unordered 5-of-5 model), keep only the standard Désordre/WIN tier
+            if bet_type == "SUPER_PICK_5":
+                if "super desordre" in lib_norm or (
+                    "ordre" in lib_norm and "desordre" not in lib_norm
+                ):
+                    continue
+
+            rank_label = (
+                "WIN"
+                if bet_type == "SUPER_PICK_5"
+                else _normalize_rank_label(raw_libelle)
+            )
+            target_base_eur = float(BASE_STAKES.get(bet_type, mise_base_eur))
             if rapport.get("dividendePourUneMiseDeBase") is not None:
-                payout_per_base_eur = float(rapport["dividendePourUneMiseDeBase"]) / 100.0
+                raw_div_base = float(rapport["dividendePourUneMiseDeBase"]) / 100.0
+                if bet_type == "SUPER_PICK_5" and mise_base_eur > 0 and not math.isclose(mise_base_eur, target_base_eur):
+                    payout_per_base_eur = raw_div_base * (target_base_eur / mise_base_eur)
+                    eff_mise_base_eur = target_base_eur
+                else:
+                    payout_per_base_eur = raw_div_base
+                    eff_mise_base_eur = mise_base_eur
             elif rapport.get("dividendePourUnEuro") is not None:
+                eff_mise_base_eur = target_base_eur if bet_type == "SUPER_PICK_5" else mise_base_eur
                 payout_per_base_eur = (
                     float(rapport["dividendePourUnEuro"]) / 100.0
-                ) * mise_base_eur
+                ) * eff_mise_base_eur
             elif rapport.get("dividende") is not None:
                 payout_per_base_eur = float(rapport["dividende"]) / 100.0
+                eff_mise_base_eur = mise_base_eur
             else:
                 continue
 
@@ -396,10 +446,10 @@ def parse_rapports_definitifs(
                 {
                     "race_id": race_id,
                     "bet_type": bet_type,
-                    "rank_label": _normalize_rank_label(rapport.get("libelle")),
-                    "combinaison": _parse_combinaison(rapport.get("combinaison")),
+                    "rank_label": rank_label,
+                    "combinaison": _parse_combinaison(raw_combo),
                     "payout_per_base_eur": round(payout_per_base_eur, 4),
-                    "mise_base_eur": mise_base_eur,
+                    "mise_base_eur": eff_mise_base_eur,
                 }
             )
     return payouts

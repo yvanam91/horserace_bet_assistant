@@ -242,6 +242,9 @@ def _ingest_single_day(client: PMUOnlineClient, day: date, day_dir: Path) -> Non
     date_str = day.strftime("%d%m%Y")
 
     raw_prog = client.get_programme(date_str)
+    if raw_prog is None and getattr(client, "last_request_failed", False) is True:
+        logger.warning("Skipping %s partition completion due to programme fetch failure", date_iso)
+        return
     races = parse_programme(raw_prog, date_iso=date_iso, finished_only=True)
 
     participants: list[dict[str, Any]] = []

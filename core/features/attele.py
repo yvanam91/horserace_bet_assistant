@@ -107,7 +107,7 @@ FEATURE_GROUPS_ATTELE: dict[str, str] = {
 def _classify_deferre(value: Any, *, treat_missing_as_ferre: bool = False) -> str:
     if value is None or (isinstance(value, float) and np.isnan(value)):
         return "FERRE" if treat_missing_as_ferre else "INCONNU"
-    text = str(value).strip().upper()
+    text = str(value).strip().upper().replace("DEFERRRE", "DEFERRE")
     if not text or text == "NAN" or text == "NONE":
         return "FERRE" if treat_missing_as_ferre else "INCONNU"
     if text in _D4_CODES:
@@ -116,6 +116,8 @@ def _classify_deferre(value: Any, *, treat_missing_as_ferre: bool = False) -> st
         return "PARTIEL"
     if text in _FERRE_CODES:
         return "FERRE"
+    if "PROTEGE" in text or "DEFERRE" in text:
+        return "PARTIEL"
     return "INCONNU"
 
 
