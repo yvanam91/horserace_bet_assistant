@@ -1,0 +1,540 @@
+"""Tests for online payout regressors and ROI-gated bet decision engine."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from core.betting.decision import (
+    BetDecisionEngine,
+    build_champ_reduit_cost,
+    settle_ticket,
+)
+from core.betting.payout_estimator import OnlinePayoutEstimator
+from core.config import BASE_STAKES, HIT_RATE_GUARDRAILS, SELECTIVITY_BOUNDS
+from core.models.simulator import RaceSimulator
+from core.schemas import BetCandidate
+
+
+def test_champ_reduit_flexi_cost_matches_user_examples():
+    # Quinté+: 3 bases + 3 associés = C(3,2)=3 combos * 2€ = 6€
+    assert build_champ_reduit_cost("E_QUINTE_PLUS", n_bases=3, n_associes=3, flexi=1.0) == 6.0
+    # Quinté+: 2 bases + 5 associés = C(5,3)=10 combos * 1€ (Flexi 50%) = 10€
+    assert build_champ_reduit_cost("E_QUINTE_PLUS", n_bases=2, n_associes=5, flexi=0.5) == 10.0
+    # Quinté+: 2 bases + 4 associés = C(4,3)=4 combos * 1€ (Flexi 50%) = 4€
+    assert build_champ_reduit_cost("E_QUINTE_PLUS", n_bases=2, n_associes=4, flexi=0.5) == 4.0
+    # Super Pick 5: 2 bases + 5 associés = 10 combos * 0.50€ (Flexi 50%) = 5€
+    assert build_champ_reduit_cost("SUPER_PICK_5", n_bases=2, n_associes=5, flexi=0.5) == 5.0
+
+
+def test_champ_reduit_cost_other_families_and_validation():
+    assert build_champ_reduit_cost("E_SIMPLE_GAGNANT", n_bases=1, n_associes=0, flexi=1.0) == 1.0
+    assert build_champ_reduit_cost("E_COUPLE_GAGNANT", n_bases=2, n_associes=0, flexi=1.0) == 1.0
+    assert build_champ_reduit_cost("E_COUPLE_PLACE", n_bases=3, n_associes=0, flexi=1.0) == 3.0
+    assert build_champ_reduit_cost("E_COUPLE_PLACE", n_bases=1, n_associes=4, flexi=1.0) == 4.0
+    assert build_champ_reduit_cost("E_DEUX_SUR_QUATRE", n_bases=2, n_associes=0, flexi=1.0) == 3.0
+    assert build_champ_reduit_cost("E_DEUX_SUR_QUATRE", n_bases=3, n_associes=0, flexi=1.0) == 9.0
+    assert build_champ_reduit_cost("E_QUINTE_PLUS", n_bases=5, n_associes=0, flexi=1.0) == 2.0
+
+    with pytest.raises(ValueError):
+        build_champ_reduit_cost("E_QUINTE_PLUS", n_bases=2, n_associes=2, flexi=1.0)
+    with pytest.raises(ValueError):
+        build_champ_reduit_cost("UNKNOWN_BET", n_bases=1, n_associes=0, flexi=1.0)
+
+
+def test_disabled_bet_types_and_small_field_and_missing_odds_return_clean_trace():
+    est = OnlinePayoutEstimator.default_fallback("ATTELE")
+    engine = BetDecisionEngine("ATTELE", est)
+    engine.disabled_bet_types = {"E_QUINTE_PLUS"}
+    engine.ev_margins = {
+        k: 0.05
+        for k in [
+            "E_SIMPLE_GAGNANT",
+            "E_SIMPLE_PLACE",
+            "E_COUPLE_GAGNANT",
+            "E_COUPLE_PLACE",
+            "E_DEUX_SUR_QUATRE",
+            "SUPER_PICK_5",
+        ]
+    }
+
+    # Small 6-runner race with missing odds -> NO_BET, exotics REJECTED
+    race_meta = {
+        "race_id": "R1",
+        "nb_partants": 6,
+        "is_quinte": False,
+        "is_pick5": False,
+        "mode": "PREPARATION",
+    }
+    runners = pd.DataFrame(
+        [
+            {"num_pmu": i, "p_active": p, "cote_active": np.nan}
+            for i, p in enumerate([0.30, 0.25, 0.15, 0.12, 0.10, 0.08], start=1)
+        ]
+    )
+    sim = RaceSimulator(dict(zip(runners["num_pmu"], runners["p_active"])), n_draws=5000, seed=1)
+    cands, rec = engine.evaluate_race(race_meta, runners, sim, budget_eur=10.0)
+    assert rec.bet_type == "NO_BET"
+    assert len(cands) == len(BASE_STAKES)
+    assert any(c.bet_type == "E_DEUX_SUR_QUATRE" and c.status == "REJECTED" for c in cands)
+    assert any(c.bet_type == "E_COUPLE_PLACE" and c.status == "REJECTED" for c in cands)
+    assert any(
+        c.bet_type == "E_SIMPLE_GAGNANT"
+        and c.status == "REJECTED"
+        and "cote" in c.reason.lower()
+        for c in cands
+    )
+
+    # Disabled Quinté+ on eligible 14-runner race must appear as DISABLED_ON_T2
+    raw = np.linspace(0.20, 0.02, 14)
+    raw = raw / raw.sum()
+    runners14 = pd.DataFrame(
+        [
+            {"num_pmu": i + 1, "p_active": float(p), "cote_active": float(1.0 / (p * 0.85))}
+            for i, p in enumerate(raw)
+        ]
+    )
+    sim14 = RaceSimulator(
+        dict(zip(runners14["num_pmu"], runners14["p_active"])), n_draws=5000, seed=1
+    )
+    cands14, rec14 = engine.evaluate_race(
+        {"race_id": "R2", "nb_partants": 14, "is_quinte": True, "is_pick5": False, "mode": "PREPARATION"},
+        runners14,
+        sim14,
+        budget_eur=10.0,
+    )
+    assert len(cands14) == len(BASE_STAKES)
+    assert any(c.bet_type == "E_QUINTE_PLUS" and c.status == "DISABLED_ON_T2" for c in cands14)
+    assert rec14.ticket_cost <= 10.0
+
+
+def test_payout_estimator_fit_fallback_and_roundtrip(tmp_path):
+    # Default fallback checks: exact odds for E_SIMPLE_GAGNANT, monotonic positive priors elsewhere
+    fallback = OnlinePayoutEstimator.default_fallback("ATTELE")
+    assert fallback.estimate_payout("E_SIMPLE_GAGNANT", [4.7], nb_partants=12) == pytest.approx(4.7)
+    p_low = fallback.estimate_payout("E_SIMPLE_PLACE", [2.5], nb_partants=12)
+    p_high = fallback.estimate_payout("E_SIMPLE_PLACE", [12.0], nb_partants=12)
+    assert 1.1 <= p_low < p_high
+    q_ord = fallback.estimate_payout("E_QUINTE_PLUS", [4.0, 6.0, 8.0, 10.0, 12.0], 16, "ORDRE")
+    q_des = fallback.estimate_payout("E_QUINTE_PLUS", [4.0, 6.0, 8.0, 10.0, 12.0], 16, "DESORDRE")
+    q_b4 = fallback.estimate_payout("E_QUINTE_PLUS", [4.0, 6.0, 8.0, 10.0, 12.0], 16, "BONUS_4SUR5")
+    q_b3 = fallback.estimate_payout("E_QUINTE_PLUS", [4.0, 6.0, 8.0, 10.0, 12.0], 16, "BONUS_3")
+    assert q_ord > q_des > q_b4 > q_b3 > 0.0
+
+    # Synthetic T2 dataset where E_SIMPLE_PLACE follows a known log-linear law
+    rng = np.random.default_rng(7)
+    races_rows = []
+    parts_rows = []
+    payouts_rows = []
+    for r_idx in range(40):
+        rid = f"2026-06-{(r_idx % 28) + 1:02d}_R1_C{(r_idx % 8) + 1}"
+        nb = int(rng.integers(10, 17))
+        races_rows.append(
+            {
+                "race_id": rid,
+                "discipline": "ATTELE",
+                "nb_partants_declares": nb,
+                "is_quinte": False,
+                "is_pick5": False,
+            }
+        )
+        odds_list = rng.uniform(2.0, 20.0, size=nb)
+        for num in range(1, nb + 1):
+            parts_rows.append(
+                {
+                    "race_id": rid,
+                    "discipline": "ATTELE",
+                    "nb_partants_effectifs": nb,
+                    "num_pmu": num,
+                    "cote_matin": float(odds_list[num - 1]),
+                    "cote_live": float(odds_list[num - 1]),
+                    "ordre_arrivee": num,
+                }
+            )
+        # True law for E_SIMPLE_PLACE: 0.72 * (odds ** 0.65) * (nb / 12.0) ** 0.25
+        for num in (1, 2, 3):
+            o = float(odds_list[num - 1])
+            true_pay = 0.72 * (o**0.65) * ((nb / 12.0) ** 0.25)
+            payouts_rows.append(
+                {
+                    "race_id": rid,
+                    "bet_type": "E_SIMPLE_PLACE",
+                    "rank_label": "WIN",
+                    "combinaison": [num],
+                    "payout_per_base_eur": true_pay,
+                    "mise_base_eur": 1.0,
+                }
+            )
+        # Sparse tier (only 2 samples for E_COUPLE_GAGNANT) -> must use fallback
+        if r_idx < 2:
+            payouts_rows.append(
+                {
+                    "race_id": rid,
+                    "bet_type": "E_COUPLE_GAGNANT",
+                    "rank_label": "WIN",
+                    "combinaison": [1, 2],
+                    "payout_per_base_eur": 15.0,
+                    "mise_base_eur": 1.0,
+                }
+            )
+
+    est = OnlinePayoutEstimator("ATTELE", alpha=0.1, min_samples=15).fit(
+        pd.DataFrame(races_rows),
+        pd.DataFrame(parts_rows),
+        pd.DataFrame(payouts_rows),
+    )
+    assert ("E_SIMPLE_PLACE", "WIN") in est.fitted_tiers
+    assert ("E_COUPLE_GAGNANT", "WIN") not in est.fitted_tiers
+
+    # Verify learned regression accurately recovers true law
+    pred = est.estimate_payout("E_SIMPLE_PLACE", [8.0], nb_partants=14, rank_label="WIN")
+    expected = 0.72 * (8.0**0.65) * ((14.0 / 12.0) ** 0.25)
+    assert pred == pytest.approx(expected, rel=0.05)
+
+    # Save / load roundtrip
+    out_path = tmp_path / "payout_est_attele.json"
+    est.save(out_path)
+    loaded = OnlinePayoutEstimator.load(out_path)
+    assert loaded.discipline == "ATTELE"
+    assert loaded.estimate_payout("E_SIMPLE_PLACE", [8.0], 14, "WIN") == pytest.approx(pred, rel=1e-9)
+    assert loaded.estimate_payout("E_COUPLE_GAGNANT", [4.0, 6.0], 14, "WIN") == pytest.approx(
+        est.estimate_payout("E_COUPLE_GAGNANT", [4.0, 6.0], 14, "WIN"), rel=1e-9
+    )
+
+
+def test_multi_candidate_arbitration_and_homogeneous_budget():
+    est = OnlinePayoutEstimator.default_fallback("PLAT")
+    engine = BetDecisionEngine("PLAT", est)
+    engine.ev_margins = {bt: 0.05 for bt in BASE_STAKES}
+
+    # Race with strong mispriced favorite (model p=0.45 vs odds 4.0 -> huge EV across multiple families)
+    probs = [0.45, 0.20, 0.12, 0.08, 0.05, 0.03, 0.02, 0.015, 0.015, 0.01, 0.005, 0.005]
+    odds = [4.0, 5.5, 8.0, 12.0, 16.0, 22.0, 30.0, 35.0, 40.0, 50.0, 60.0, 70.0]
+    runners = pd.DataFrame(
+        [
+            {"num_pmu": i + 1, "p_active": p, "cote_active": o}
+            for i, (p, o) in enumerate(zip(probs, odds))
+        ]
+    )
+    sim = RaceSimulator(dict(zip(runners["num_pmu"], runners["p_active"])), n_draws=8000, seed=42)
+    race_meta = {
+        "race_id": "2026-11-10_R1_C1",
+        "nb_partants": 12,
+        "is_quinte": True,
+        "is_pick5": True,
+        "mode": "PRE_DEPART",
+    }
+
+    cands, rec = engine.evaluate_race(race_meta, runners, sim, budget_eur=10.0)
+    assert len(cands) == len(BASE_STAKES)
+
+    recommended = [c for c in cands if c.status == "RECOMMENDED"]
+    assert len(recommended) == 1
+    winner = recommended[0]
+    assert rec.bet_type == winner.bet_type
+    assert 0.0 < rec.ticket_cost <= 10.0
+    assert rec.expected_roi > 0.05
+
+    # Other qualifying candidates must be REJECTED with arbitration explanation
+    arbitrated_out = [c for c in cands if c.status == "REJECTED" and "écarté au profit de" in c.reason.lower()]
+    assert len(arbitrated_out) >= 1
+    for other in arbitrated_out:
+        assert winner.risk_adjusted_score >= other.risk_adjusted_score - 1e-12
+
+    # Check budget sizing on individual families in trace
+    by_type = {c.bet_type: c for c in cands}
+    assert by_type["E_SIMPLE_GAGNANT"].ticket_cost == 10.0
+    assert by_type["E_SIMPLE_PLACE"].ticket_cost == 10.0
+    assert by_type["E_DEUX_SUR_QUATRE"].ticket_cost == 9.0
+    assert 5.0 <= by_type["E_QUINTE_PLUS"].ticket_cost <= 10.0
+    assert 5.0 <= by_type["SUPER_PICK_5"].ticket_cost <= 10.0
+
+
+def test_calibrate_on_t2_disables_unprofitable_and_persists(tmp_path):
+    """T2 calibration keeps profitable high-hit families and disables losing ones."""
+    est = OnlinePayoutEstimator.default_fallback("ATTELE")
+    engine = BetDecisionEngine("ATTELE", est)
+
+    races_t2: list[dict] = []
+    payout_rows: list[dict] = []
+
+    # Create 30 T2 races where:
+    # - Runner #1 is consistently undervalued by the market (p_active=0.35, odds=6.0)
+    # - In 20 of 30 races (66.7%), runner #1 places (2nd or 3rd) paying 2.20€ on E_SIMPLE_PLACE -> strong positive ROI & hit rate >= 50%!
+    # - Runner #1 NEVER wins (0% hit rate on E_SIMPLE_GAGNANT) -> -100% ROI -> E_SIMPLE_GAGNANT MUST be disabled!
+    # - Exotics (Couplé, 2sur4, Quinté+, Pick5) never match runner #1 -> -100% ROI -> MUST be disabled!
+    base_probs = [0.35, 0.15, 0.12, 0.10, 0.08, 0.06, 0.05, 0.03, 0.025, 0.015, 0.01, 0.01]
+    base_odds = [6.0, 5.0, 6.5, 8.0, 10.0, 13.0, 16.0, 22.0, 28.0, 35.0, 45.0, 55.0]
+
+    for idx in range(30):
+        rid = f"2026-08-{(idx % 28) + 1:02d}_R1_C{(idx % 6) + 1}"
+        # Vary model probability slightly across races so selectivity can separate top vs weak edges
+        p0 = 0.38 if idx < 15 else 0.16
+        rem = (1.0 - p0) / sum(base_probs[1:])
+        probs = [p0] + [p * rem for p in base_probs[1:]]
+        runners = pd.DataFrame(
+            [
+                {"num_pmu": i + 1, "p_active": p, "cote_active": o}
+                for i, (p, o) in enumerate(zip(probs, base_odds))
+            ]
+        )
+        sim = RaceSimulator(dict(zip(runners["num_pmu"], runners["p_active"])), n_draws=3000, seed=100 + idx)
+        races_t2.append(
+            {
+                "race_meta": {
+                    "race_id": rid,
+                    "nb_partants": 12,
+                    "is_quinte": True,
+                    "is_pick5": True,
+                    "mode": "PREPARATION",
+                },
+                "runners_df": runners,
+                "simulator": sim,
+            }
+        )
+
+        # Winner is always #10 (longshot not picked); #1 places in first 12 of 15 high-edge races (80%)
+        # and misses in low-edge races
+        payout_rows.append(
+            {
+                "race_id": rid,
+                "bet_type": "E_SIMPLE_GAGNANT",
+                "rank_label": "WIN",
+                "combinaison": [10],
+                "payout_per_base_eur": 35.0,
+                "mise_base_eur": 1.0,
+            }
+        )
+        if idx < 12:
+            payout_rows.append(
+                {
+                    "race_id": rid,
+                    "bet_type": "E_SIMPLE_PLACE",
+                    "rank_label": "WIN",
+                    "combinaison": [1],
+                    "payout_per_base_eur": 2.30,
+                    "mise_base_eur": 1.0,
+                }
+            )
+        payout_rows.append(
+            {
+                "race_id": rid,
+                "bet_type": "E_SIMPLE_PLACE",
+                "rank_label": "WIN",
+                "combinaison": [10],
+                "payout_per_base_eur": 6.50,
+                "mise_base_eur": 1.0,
+            }
+        )
+        payout_rows.append(
+            {
+                "race_id": rid,
+                "bet_type": "E_COUPLE_GAGNANT",
+                "rank_label": "WIN",
+                "combinaison": [10, 11],
+                "payout_per_base_eur": 90.0,
+                "mise_base_eur": 1.0,
+            }
+        )
+        payout_rows.append(
+            {
+                "race_id": rid,
+                "bet_type": "E_COUPLE_PLACE",
+                "rank_label": "WIN",
+                "combinaison": [10, 11],
+                "payout_per_base_eur": 30.0,
+                "mise_base_eur": 1.0,
+            }
+        )
+        payout_rows.append(
+            {
+                "race_id": rid,
+                "bet_type": "E_DEUX_SUR_QUATRE",
+                "rank_label": "WIN",
+                "combinaison": [10, 11],
+                "payout_per_base_eur": 25.0,
+                "mise_base_eur": 3.0,
+            }
+        )
+        payout_rows.append(
+            {
+                "race_id": rid,
+                "bet_type": "E_QUINTE_PLUS",
+                "rank_label": "ORDRE",
+                "combinaison": [10, 11, 12, 9, 8],
+                "payout_per_base_eur": 50000.0,
+                "mise_base_eur": 2.0,
+            }
+        )
+        payout_rows.append(
+            {
+                "race_id": rid,
+                "bet_type": "SUPER_PICK_5",
+                "rank_label": "WIN",
+                "combinaison": [10, 11, 12, 9, 8],
+                "payout_per_base_eur": 1500.0,
+                "mise_base_eur": 1.0,
+            }
+        )
+
+    payouts_df = pd.DataFrame(payout_rows)
+    engine.calibrate_on_t2(races_t2, payouts_df, budget_eur=10.0)
+
+    # E_SIMPLE_PLACE must remain enabled with positive ROI and hit rate >= guardrail
+    assert "E_SIMPLE_PLACE" not in engine.disabled_bet_types
+    sp_summary = engine.t2_calibration_summary["per_bet_type"]["E_SIMPLE_PLACE"]
+    assert sp_summary["roi"] > 0.0
+    assert sp_summary["hit_rate"] >= HIT_RATE_GUARDRAILS["E_SIMPLE_PLACE"]
+
+    # Unprofitable families must be disabled
+    for losing_bt in (
+        "E_SIMPLE_GAGNANT",
+        "E_COUPLE_GAGNANT",
+        "E_COUPLE_PLACE",
+        "E_DEUX_SUR_QUATRE",
+        "E_QUINTE_PLUS",
+        "SUPER_PICK_5",
+    ):
+        assert losing_bt in engine.disabled_bet_types
+
+    # Save and load roundtrip must reproduce identical decisions
+    save_path = tmp_path / "decision_attele.json"
+    engine.save(save_path)
+    loaded = BetDecisionEngine.load(save_path)
+    assert loaded.discipline == engine.discipline
+    assert loaded.disabled_bet_types == engine.disabled_bet_types
+    assert loaded.ev_margins == engine.ev_margins
+    assert loaded.min_p_hit == engine.min_p_hit
+
+    sample_race = races_t2[0]
+    cands_orig, rec_orig = engine.evaluate_race(
+        sample_race["race_meta"], sample_race["runners_df"], sample_race["simulator"], budget_eur=10.0
+    )
+    cands_loaded, rec_loaded = loaded.evaluate_race(
+        sample_race["race_meta"], sample_race["runners_df"], sample_race["simulator"], budget_eur=10.0
+    )
+    assert rec_loaded == rec_orig
+    assert [c.model_dump() for c in cands_loaded] == [c.model_dump() for c in cands_orig]
+
+
+def test_settle_ticket_multi_combo_couple_and_quinte_flexi():
+    # 3-horse Couplé Placé combiné (cost 9€ -> 3 units of 3 combos) hitting all 3 pairs
+    cand_cp = BetCandidate(
+        bet_type="E_COUPLE_PLACE",
+        bases=[1, 2, 3],
+        associes=[],
+        flexi=1.0,
+        ticket_cost=9.0,
+        p_hit=0.4,
+        expected_payout=10.0,
+        expected_roi=0.11,
+        risk_adjusted_score=0.2,
+        status="RECOMMENDED",
+        reason="test",
+    )
+    payouts_cp = pd.DataFrame(
+        [
+            {"race_id": "R1", "bet_type": "E_COUPLE_PLACE", "rank_label": "WIN", "combinaison": [1, 2], "payout_per_base_eur": 4.0, "mise_base_eur": 1.0},
+            {"race_id": "R1", "bet_type": "E_COUPLE_PLACE", "rank_label": "WIN", "combinaison": [1, 3], "payout_per_base_eur": 5.0, "mise_base_eur": 1.0},
+            {"race_id": "R1", "bet_type": "E_COUPLE_PLACE", "rank_label": "WIN", "combinaison": [2, 3], "payout_per_base_eur": 6.0, "mise_base_eur": 1.0},
+        ]
+    )
+    # 3 units * (4 + 5 + 6) = 45.0 EUR
+    assert settle_ticket(cand_cp, payouts_cp) == pytest.approx(45.0)
+
+    # Quinté+ champ réduit 3B + 3A Flexi 50% (3 combos * 2€ * 0.5 = 3.0€)
+    # Combos: (1,2,3,4,5), (1,2,3,4,6), (1,2,3,5,6)
+    # Official arrival: [2, 1, 3, 4, 5] -> 1x DESORDRE (400€) + 2x BONUS_4SUR5 (20€) at 50% = 220€
+    cand_q = BetCandidate(
+        bet_type="E_QUINTE_PLUS",
+        bases=[1, 2, 3],
+        associes=[4, 5, 6],
+        flexi=0.5,
+        ticket_cost=3.0,
+        p_hit=0.2,
+        expected_payout=4.0,
+        expected_roi=0.33,
+        risk_adjusted_score=0.1,
+        status="RECOMMENDED",
+        reason="test",
+    )
+    payouts_q = pd.DataFrame(
+        [
+            {"race_id": "R1", "bet_type": "E_QUINTE_PLUS", "rank_label": "ORDRE", "combinaison": [2, 1, 3, 4, 5], "payout_per_base_eur": 20000.0, "mise_base_eur": 2.0},
+            {"race_id": "R1", "bet_type": "E_QUINTE_PLUS", "rank_label": "DESORDRE", "combinaison": [2, 1, 3, 4, 5], "payout_per_base_eur": 400.0, "mise_base_eur": 2.0},
+            {"race_id": "R1", "bet_type": "E_QUINTE_PLUS", "rank_label": "BONUS_4SUR5", "combinaison": [2, 1, 3, 4, 5], "payout_per_base_eur": 20.0, "mise_base_eur": 2.0},
+            {"race_id": "R1", "bet_type": "E_QUINTE_PLUS", "rank_label": "BONUS_3", "combinaison": [2, 1, 3], "payout_per_base_eur": 8.0, "mise_base_eur": 2.0},
+        ]
+    )
+    assert settle_ticket(cand_q, payouts_q) == pytest.approx(0.5 * (400.0 + 2.0 * 20.0))
+
+
+def test_calibrate_on_t2_selectivity_targets_coverage_band():
+    """When T2 has a gradient of edges, global selectivity offset tunes coverage toward 20-35%."""
+    est = OnlinePayoutEstimator.default_fallback("PLAT")
+    engine = BetDecisionEngine("PLAT", est)
+
+    races_t2: list[dict] = []
+    payout_rows: list[dict] = []
+    tail = [0.12, 0.10, 0.08, 0.07, 0.06, 0.05, 0.04, 0.03, 0.025, 0.02, 0.015]
+    odds_tail = [6.0, 7.5, 9.0, 11.0, 13.0, 16.0, 20.0, 25.0, 30.0, 40.0, 50.0]
+
+    # 40 races with smoothly varying runner #1 edge (odds=5.0, p ranging from 0.42 down to 0.14)
+    for idx in range(40):
+        rid = f"2026-09-{(idx % 28) + 1:02d}_R2_C{(idx % 8) + 1}"
+        p0 = 0.42 - 0.007 * idx  # descending edge
+        rem = (1.0 - p0) / sum(tail)
+        probs = [p0] + [p * rem for p in tail]
+        odds = [5.0] + odds_tail
+        runners = pd.DataFrame(
+            [
+                {"num_pmu": i + 1, "p_active": p, "cote_active": o}
+                for i, (p, o) in enumerate(zip(probs, odds))
+            ]
+        )
+        sim = RaceSimulator(dict(zip(runners["num_pmu"], runners["p_active"])), n_draws=2500, seed=200 + idx)
+        races_t2.append(
+            {
+                "race_meta": {
+                    "race_id": rid,
+                    "nb_partants": 12,
+                    "is_quinte": False,
+                    "is_pick5": False,
+                    "mode": "PRE_DEPART",
+                },
+                "runners_df": runners,
+                "simulator": sim,
+            }
+        )
+        # Runner #1 places in 75% of the top-16 races (and 55% overall), paying 2.20€
+        if idx % 4 != 3:
+            payout_rows.append(
+                {
+                    "race_id": rid,
+                    "bet_type": "E_SIMPLE_PLACE",
+                    "rank_label": "WIN",
+                    "combinaison": [1],
+                    "payout_per_base_eur": 2.20,
+                    "mise_base_eur": 1.0,
+                }
+            )
+        payout_rows.append(
+            {
+                "race_id": rid,
+                "bet_type": "E_SIMPLE_GAGNANT",
+                "rank_label": "WIN",
+                "combinaison": [11],
+                "payout_per_base_eur": 40.0,
+                "mise_base_eur": 1.0,
+            }
+        )
+
+    engine.calibrate_on_t2(races_t2, pd.DataFrame(payout_rows), budget_eur=10.0)
+    cov = engine.t2_calibration_summary["coverage_rate"]
+    roi = engine.t2_calibration_summary["overall_roi"]
+    assert SELECTIVITY_BOUNDS[0] <= cov <= SELECTIVITY_BOUNDS[1]
+    assert roi > 0.0
+    assert "E_SIMPLE_PLACE" not in engine.disabled_bet_types
+    assert "E_SIMPLE_GAGNANT" in engine.disabled_bet_types
+
