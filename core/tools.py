@@ -383,10 +383,63 @@ def _load_discipline_artifacts(
     return stage1, stage2, stern_lambda, decision_engine
 
 
+def _extract_pays_code(obj: dict[str, Any] | None) -> str | None:
+    if not isinstance(obj, dict):
+        return None
+    pays = obj.get("pays")
+    code = pays.get("code") if isinstance(pays, dict) else pays
+    if code is None:
+        return None
+    text = str(code).strip().upper()
+    return text or None
+
+
+def _find_non_fra_country(
+    raw_prog: dict[str, Any] | None, reunion_num: int, course_num: int
+) -> str | None:
+    if not isinstance(raw_prog, dict):
+        return None
+    reunions = (raw_prog.get("programme") or {}).get("reunions") or []
+    for reunion in reunions:
+        if not isinstance(reunion, dict):
+            continue
+        r_num = reunion.get("numOfficiel")
+        if r_num is None:
+            continue
+        try:
+            if int(r_num) != reunion_num:
+                continue
+        except (TypeError, ValueError):
+            continue
+        pays_code = _extract_pays_code(reunion)
+        for course in reunion.get("courses") or []:
+            if not isinstance(course, dict):
+                continue
+            c_num = course.get("numOrdre")
+            if c_num is None:
+                continue
+            try:
+                if int(c_num) != course_num:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            c_pays = _extract_pays_code(course) or pays_code
+            if c_pays is not None and c_pays != "FRA":
+                return c_pays
+        if pays_code is not None and pays_code != "FRA":
+            return pays_code
+    return None
+
+
 def _build_race_meta_from_course_fallback(
     date_iso: str, reunion: int, course: int, raw_course: dict[str, Any] | None
 ) -> dict[str, Any] | None:
     if not isinstance(raw_course, dict):
+        return None
+    pays_code = _extract_pays_code(raw_course)
+    if pays_code is None and isinstance(raw_course.get("hippodrome"), dict):
+        pays_code = _extract_pays_code(raw_course.get("hippodrome"))
+    if pays_code is not None and pays_code != "FRA":
         return None
     discipline = str(raw_course.get("discipline") or "").strip().upper()
     if discipline not in DISCIPLINES:
@@ -447,6 +500,11 @@ def analyze_race(
     use_static_cache = not bool(refresh_live)
 
     raw_prog = pmu.get_programme(date_str, use_cache=use_static_cache)
+    non_fra_country = _find_non_fra_country(raw_prog, reunion_num, course_num)
+    if non_fra_country is not None:
+        raise ValueError(
+            f"Race {date_clean} R{reunion_num}C{course_num} is outside FRA scope (pays={non_fra_country!r})."
+        )
     prog_races = parse_programme(raw_prog, date_iso=date_clean, finished_only=False)
     race_meta = next(
         (
@@ -505,6 +563,8 @@ def analyze_race(
     perf_rows = parse_performances_detaillees(raw_perfs, str(race_meta["race_id"]))
 
     participants_df = pd.DataFrame(part_rows)
+    if mode_norm == "PREPARATION":
+        participants_df["cote_live"] = np.nan
     past_perfs_df = pd.DataFrame(perf_rows) if perf_rows else None
     history_df = _load_prior_history(history_dir, date_clean)
 
@@ -864,13 +924,14 @@ def simulate_ticket(
     p_hit = float(probs["any_hit"])
 
     sel_ids = base_list + assoc_list
-    sel_odds: list[float] = []
+    runner_odds: dict[int, float] = {}
     for num in sel_ids:
         if num in odds_map:
-            sel_odds.append(odds_map[num])
+            runner_odds[num] = odds_map[num]
         else:
             used_model_odds_fallback = True
-            sel_odds.append(1.0 / max(win_probs.get(num, 0.01), 0.01))
+            runner_odds[num] = 1.0 / max(win_probs.get(num, 0.01), 0.01)
+    sel_odds = [runner_odds[num] for num in sel_ids]
 
     est = (
         payout_estimator
@@ -878,7 +939,16 @@ def simulate_ticket(
         else OnlinePayoutEstimator.default_fallback(report.race_meta.discipline)
     )
 
-    if bt == "E_QUINTE_PLUS":
+    if bt in ("E_SIMPLE_GAGNANT", "E_SIMPLE_PLACE"):
+        pos_probs = sim.runner_position_probs()
+        prob_key = "p_win" if bt == "E_SIMPLE_GAGNANT" else "p_place"
+        expected_payout = sum(
+            flexi_val
+            * float(pos_probs[num][prob_key])
+            * est.estimate_payout(bt, [runner_odds[num]], nb_partants, rank_label="WIN")
+            for num in sel_ids
+        )
+    elif bt == "E_QUINTE_PLUS":
         expected_payout = 0.0
         for sim_key, rank_label in _QUINTE_TIERS:
             mu = float(exp_combos.get(sim_key, 0.0))

@@ -16,6 +16,7 @@ from core.betting.payout_estimator import OnlinePayoutEstimator
 from core.features.attele import FEATURE_GROUPS_ATTELE, build_attele_features
 from core.features.common import build_common_features
 from core.ingestion.pmu_client import PMUOnlineClient
+from core.models.simulator import RaceSimulator
 from core.models.stage1 import Stage1Model
 from core.models.stage2 import Stage2Calibrator
 from core.schemas import (
@@ -26,6 +27,7 @@ from core.schemas import (
     RunnerReport,
 )
 from core.tools import (
+    _build_race_meta_from_course_fallback,
     analyze_race,
     explain_runner,
     get_domain_insight,
@@ -617,7 +619,18 @@ def test_list_races_and_analyze_race_end_to_end_with_mocked_client(tmp_path: Pat
     assert any(c.endswith("/participants") for c in session.calls[calls_before_refresh:])
     assert len(list((tmp_path / "snapshots").glob("*.json"))) == 2
 
-    # 5. Missing discipline artifacts raises FileNotFoundError
+    # 5. Non-FRA race (BEL R2C1) in programme must raise ValueError and not bypass via course fallback
+    with pytest.raises(ValueError, match="FRA"):
+        analyze_race(
+            date_iso,
+            reunion=2,
+            course=1,
+            mode="PREPARATION",
+            artifacts_dir=models_dir,
+            client=client,
+        )
+
+    # 6. Missing discipline artifacts raises FileNotFoundError
     with pytest.raises(FileNotFoundError):
         analyze_race(
             date_iso,
@@ -627,6 +640,219 @@ def test_list_races_and_analyze_race_end_to_end_with_mocked_client(tmp_path: Pat
             artifacts_dir=models_dir,
             client=client,
         )
+
+
+def test_simulate_ticket_simple_multi_runner_order_invariant_and_exact_ev():
+    probs = [0.40, 0.18, 0.12, 0.10, 0.07, 0.05, 0.04, 0.04]
+    odds = [2.5, 5.5, 8.0, 10.0, 14.0, 18.0, 22.0, 25.0]
+    runners = [
+        RunnerReport(
+            num_pmu=i,
+            nom=f"S{i}",
+            driver_jockey="D",
+            entraineur="E",
+            p_fondamentale=p,
+            p_predepart=p,
+            p_marche=p,
+            cote_matin=o,
+            cote_live=o,
+            variation_cote=0.0,
+            edge=0.0,
+            ev_sg=p * o - 1.0,
+            p_place=min(0.95, p * 2.5),
+            p_top4=min(0.98, p * 3.0),
+            top_positive_factors=[],
+            top_negative_factors=[],
+            alerts=[],
+        )
+        for i, (p, o) in enumerate(zip(probs, odds), start=1)
+    ]
+    report = RaceReport(
+        race_meta=RaceMeta(
+            race_id="2026-11-29_R1_C2",
+            date="2026-11-29",
+            reunion=1,
+            course=2,
+            hippodrome="VINCENNES",
+            discipline="ATTELE",
+            distance=2700,
+            nb_partants=len(runners),
+            is_quinte=False,
+            is_pick5=False,
+            mode="PRE_DEPART",
+            timestamp_utc="2026-11-29T12:00:00Z",
+            readability_score=0.7,
+            entropy_norm=0.75,
+        ),
+        runners=runners,
+        bet_candidates=[],
+        recommendation=Recommendation(
+            bet_type="NO_BET",
+            selection_label="Passer",
+            ticket_cost=0.0,
+            p_hit=0.0,
+            expected_roi=0.0,
+            summary="",
+        ),
+    )
+
+    sim_ab = simulate_ticket(report, "E_SIMPLE_GAGNANT", bases=[1, 8], associes=[], flexi=1.0, n_draws=20_000)
+    sim_ba = simulate_ticket(report, "E_SIMPLE_GAGNANT", bases=[8, 1], associes=[], flexi=1.0, n_draws=20_000)
+    assert sim_ab.ticket_cost == 2.0
+    assert sim_ab.n_combos == 2
+    assert sim_ab.expected_payout == sim_ba.expected_payout
+    assert sim_ab.expected_roi == sim_ba.expected_roi
+
+    sim_ref = RaceSimulator({i + 1: p for i, p in enumerate(probs)}, stern_lambda=0.85, n_draws=20_000, seed=42)
+    pos_probs = sim_ref.runner_position_probs()
+    expected_ev = pos_probs[1]["p_win"] * 2.5 + pos_probs[8]["p_win"] * 25.0
+    assert np.isclose(sim_ab.expected_payout, round(expected_ev, 4), atol=1e-6)
+    assert np.isclose(sim_ab.expected_roi, (expected_ev - 2.0) / 2.0, atol=1e-6)
+
+    place_ab = simulate_ticket(report, "E_SIMPLE_PLACE", bases=[1, 8], associes=[], flexi=1.0, n_draws=20_000)
+    place_ba = simulate_ticket(report, "E_SIMPLE_PLACE", bases=[8, 1], associes=[], flexi=1.0, n_draws=20_000)
+    assert place_ab.expected_payout == place_ba.expected_payout
+    assert place_ab.expected_roi == place_ba.expected_roi
+
+
+def test_course_fallback_rejects_non_fra_pays():
+    bel_course = {
+        "pays": {"code": "BEL"},
+        "discipline": "ATTELE",
+        "hippodrome": {"libelleCourt": "MONS"},
+        "distance": 2300,
+    }
+    assert _build_race_meta_from_course_fallback("2026-11-29", 2, 1, bel_course) is None
+
+    bel_hippo_course = {
+        "discipline": "ATTELE",
+        "hippodrome": {"libelleCourt": "MONS", "pays": {"code": "BEL"}},
+        "distance": 2300,
+    }
+    assert _build_race_meta_from_course_fallback("2026-11-29", 2, 1, bel_hippo_course) is None
+
+
+def test_analyze_race_preparation_blocks_cote_live_from_d4_1re_fois_outsider(tmp_path: Path):
+    models_dir = tmp_path / "artifacts" / "models"
+    _build_synthetic_attele_artifacts(models_dir)
+
+    date_iso = "2026-11-29"
+    date_str = "29112026"
+    programme_payload = {
+        "programme": {
+            "reunions": [
+                {
+                    "numOfficiel": 1,
+                    "pays": {"code": "FRA"},
+                    "hippodrome": {"libelleCourt": "VINCENNES"},
+                    "courses": [
+                        {
+                            "numOrdre": 1,
+                            "discipline": "ATTELE",
+                            "statut": "A_PARTIR",
+                            "distance": 2700,
+                            "nombreDeclaresPartants": 8,
+                            "paris": [{"typePari": "E_SIMPLE_GAGNANT"}],
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+    course_payload = {"typePiste": "MACHEFER", "corde": "CORDE_GAUCHE"}
+
+    raw_participants: list[dict[str, Any]] = []
+    for i in range(1, 9):
+        # Runner #3 is D4 for the 1st time with cote_matin <= 15.0 (8.0) and cote_live > 15.0 (22.0)
+        cm = 8.0 if i == 3 else float(3 + i * 2)
+        cl = 22.0 if i == 3 else float(3 + i * 2)
+        raw_participants.append(
+            {
+                "numPmu": i,
+                "nom": f"CHEVAL_{i}",
+                "statut": "PARTANT",
+                "age": 6,
+                "sexe": "HONGRE",
+                "driver": f"DRV_{i % 4}",
+                "entraineur": f"TRN_{i % 3}",
+                "musique": "3a4a5a",
+                "deferre": "DEFERRE_ANTERIEURS_POSTERIEURS" if i == 3 else "FERRE",
+                "avisEntraineur": "NEUTRE",
+                "handicapDistance": 2700,
+                "gainsParticipant": {"gainsCarriere": 80000, "gainsAnneeEnCours": 20000},
+                "nombreCourses": 20,
+                "nombreVictoires": 2,
+                "nombrePlaces": 8,
+                "dernierRapportReference": {"rapport": cm},
+                "dernierRapportDirect": {"rapport": cl},
+            }
+        )
+
+    perfs_payload = {
+        "participants": [
+            {
+                "numPmu": 3,
+                "coursesCourues": [
+                    {
+                        "date": "2026-11-10",
+                        "hippodrome": {"libelleCourt": "VINCENNES"},
+                        "discipline": "ATTELE",
+                        "distance": 2700,
+                        "allocation": 40000,
+                        "participants": [
+                            {
+                                "numPmu": 3,
+                                "sonNumPmu": True,
+                                "deferre": "FERRE",
+                                "place": {"place": 4},
+                                "reductionKilometrique": "1'14\"0",
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+
+    routes = {
+        f"/programme/{date_str}": programme_payload,
+        f"/programme/{date_str}/R1/C1": course_payload,
+        f"/programme/{date_str}/R1/C1/participants": {"participants": raw_participants},
+        f"/programme/{date_str}/R1/C1/performances-detaillees/pretty": perfs_payload,
+    }
+    session = _MockPMUSession(routes)
+    client = PMUOnlineClient(
+        cache_dir=tmp_path / "cache",
+        snapshot_dir=tmp_path / "snapshots",
+        sleep_range=(0.0, 0.0),
+        session=session,  # type: ignore[arg-type]
+    )
+
+    rep_prep = analyze_race(
+        date_iso,
+        reunion=1,
+        course=1,
+        mode="PREPARATION",
+        artifacts_dir=models_dir,
+        history_dir=tmp_path / "nonexistent_parquet",
+        client=client,
+        n_draws=2_000,
+    )
+    r3_prep = next(r for r in rep_prep.runners if r.num_pmu == 3)
+    assert "D4_1RE_FOIS_OUTSIDER" not in [a.code for a in r3_prep.alerts]
+
+    rep_pre = analyze_race(
+        date_iso,
+        reunion=1,
+        course=1,
+        mode="PRE_DEPART",
+        artifacts_dir=models_dir,
+        history_dir=tmp_path / "nonexistent_parquet",
+        client=client,
+        n_draws=2_000,
+    )
+    r3_pre = next(r for r in rep_pre.runners if r.num_pmu == 3)
+    assert "D4_1RE_FOIS_OUTSIDER" in [a.code for a in r3_pre.alerts]
 
 
 def test_streamlit_app_is_strictly_thin_presentation_layer():
