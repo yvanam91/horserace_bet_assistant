@@ -367,7 +367,7 @@ class RaceSimulator:
         eff_bases, eff_assoc = self._normalize_5horse_structure(base_idx, assoc_idx)
         n_draws = self.n_draws
 
-        if self.n_runners < 5:
+        if self.n_runners < 10:
             zeros = np.zeros(n_draws, dtype=np.int64)
             return zeros, zeros, zeros, zeros
 

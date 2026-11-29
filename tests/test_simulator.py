@@ -206,15 +206,49 @@ def test_super_pick5_and_simple_bets():
     assert np.isclose(p5_p["hit"], q_p["ordre"] + q_p["desordre"], atol=1e-12)
     assert np.isclose(p5_e["hit"], p5_p["hit"], atol=1e-12)
 
-    # SUPER_PICK_5 ineligible when n_runners < 10
+    # SUPER_PICK_5 and E_QUINTE_PLUS ineligible when n_runners < 10
     probs_9 = {i: 1.0 / 9.0 for i in range(1, 10)}
     sim9 = RaceSimulator(probs_9, stern_lambda=0.85, n_draws=2_000, seed=5)
     assert sim9.ticket_probs("SUPER_PICK_5", [1, 2, 3, 4, 5]) == {"hit": 0.0, "any_hit": 0.0}
     assert sim9.expected_winning_combos("SUPER_PICK_5", [1, 2, 3, 4, 5]) == {"hit": 0.0}
+    expected_zero_quinte_probs = {
+        "ordre": 0.0,
+        "desordre": 0.0,
+        "bonus_4sur5": 0.0,
+        "bonus_3": 0.0,
+        "any_hit": 0.0,
+    }
+    expected_zero_quinte_combos = {
+        "ordre": 0.0,
+        "desordre": 0.0,
+        "bonus_4sur5": 0.0,
+        "bonus_3": 0.0,
+    }
+    assert sim9.ticket_probs("E_QUINTE_PLUS", [1, 2, 3, 4, 5]) == expected_zero_quinte_probs
+    assert sim9.expected_winning_combos("E_QUINTE_PLUS", [1, 2, 3, 4, 5]) == expected_zero_quinte_combos
+    assert (
+        sim9.ticket_probs("E_QUINTE_PLUS", bases=[1, 2], associes=[3, 4, 5, 6])
+        == expected_zero_quinte_probs
+    )
+    assert (
+        sim9.expected_winning_combos("E_QUINTE_PLUS", bases=[1, 2], associes=[3, 4, 5, 6])
+        == expected_zero_quinte_combos
+    )
 
 
 def test_non_contiguous_num_pmu_and_reproducibility():
-    probs_a = {14: 0.08, 2: 0.30, 7: 0.22, 11: 0.15, 5: 0.12, 18: 0.07, 16: 0.04, 20: 0.02}
+    probs_a = {
+        14: 0.08,
+        2: 0.28,
+        7: 0.20,
+        11: 0.14,
+        5: 0.11,
+        18: 0.06,
+        16: 0.04,
+        20: 0.03,
+        9: 0.03,
+        3: 0.03,
+    }
     probs_b = dict(sorted(probs_a.items()))
 
     sim_a = RaceSimulator(probs_a, stern_lambda=0.85, n_draws=5_000, seed=42)
@@ -229,6 +263,7 @@ def test_non_contiguous_num_pmu_and_reproducibility():
     qa = sim_a.ticket_probs("E_QUINTE_PLUS", bases=[2, 7], associes=[5, 11, 14, 18])
     qb = sim_b.ticket_probs("E_QUINTE_PLUS", bases=[2, 7], associes=[5, 11, 14, 18])
     assert qa == qb
+    assert qa["any_hit"] > 0.0
 
 
 def test_analytical_stern_place_probs_match_monte_carlo():
