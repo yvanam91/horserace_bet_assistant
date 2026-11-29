@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from core.config import DISCIPLINES
+
+_PARIS_TZ = ZoneInfo("Europe/Paris")
 
 _BET_TYPE_ALIASES: dict[str, str] = {
     "E_PICK5": "SUPER_PICK_5",
@@ -40,7 +43,7 @@ def _parse_date_perf(value: Any) -> str | None:
         return None
     if isinstance(value, (int, float)):
         ts_sec = float(value) / 1000.0 if value > 1e11 else float(value)
-        return datetime.fromtimestamp(ts_sec, tz=timezone.utc).strftime("%Y-%m-%d")
+        return datetime.fromtimestamp(ts_sec, tz=_PARIS_TZ).strftime("%Y-%m-%d")
     text = str(value).strip()
     if len(text) >= 10:
         return text[:10]
@@ -249,13 +252,17 @@ def parse_participants(raw: dict | None, race_meta: dict) -> list[dict]:
 
 
 def _select_runner_perf_entry(course: dict, num_pmu: int | None) -> dict:
-    sub_parts = course.get("participants") or []
+    sub_parts = [sp for sp in (course.get("participants") or []) if isinstance(sp, dict)]
+    has_son_flag = False
     for sp in sub_parts:
-        if not isinstance(sp, dict):
-            continue
-        if sp.get("sonNumPmu") is True or (
-            num_pmu is not None and sp.get("numPmu") == num_pmu
-        ):
+        if "sonNumPmu" in sp:
+            has_son_flag = True
+        if sp.get("sonNumPmu") is True:
+            return sp
+    if has_son_flag or num_pmu is None:
+        return {}
+    for sp in sub_parts:
+        if sp.get("numPmu") == num_pmu and sp.get("sonNumPmu") is not False:
             return sp
     return {}
 

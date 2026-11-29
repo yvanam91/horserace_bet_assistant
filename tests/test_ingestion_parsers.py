@@ -1,7 +1,9 @@
 """Unit tests for PMUOnlineClient and PMU JSON parsers."""
 
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -242,6 +244,82 @@ def test_parse_performances_detaillees_extracts_past_races():
     assert rows[1]["hippodrome"] == "ENGHIEN"
     assert rows[1]["place_arrivee"] == 3
     assert rows[1]["reduction_km_sec"] == pytest.approx(73.5)
+
+
+def test_parse_performances_detaillees_prefers_son_num_pmu_over_past_saddle_number():
+    raw = {
+        "participants": [
+            {
+                "numPmu": 4,
+                "coursesCourues": [
+                    {
+                        "date": "2026-11-01",
+                        "hippodrome": "VINCENNES",
+                        "discipline": "ATTELE",
+                        "distance": 2700,
+                        "participants": [
+                            {
+                                "sonNumPmu": False,
+                                "numPmu": 4,
+                                "deferre": "FERRE",
+                                "place": {"place": 9},
+                                "reductionKilometrique": 75500,
+                            },
+                            {
+                                "sonNumPmu": True,
+                                "numPmu": 12,
+                                "deferre": "DEFERRE_QUATRE",
+                                "place": {"place": 2},
+                                "reductionKilometrique": 72500,
+                            },
+                        ],
+                    },
+                    {
+                        "date": "2026-10-20",
+                        "hippodrome": "VINCENNES",
+                        "discipline": "ATTELE",
+                        "distance": 2100,
+                        "participants": [
+                            {
+                                "sonNumPmu": False,
+                                "numPmu": 4,
+                                "deferre": "FERRE",
+                                "place": {"place": 8},
+                            }
+                        ],
+                    },
+                ],
+            }
+        ]
+    }
+    rows = parse_performances_detaillees(raw, "2026-11-15_R1_C1")
+    assert len(rows) == 2
+    assert rows[0]["place_arrivee"] == 2
+    assert rows[0]["deferre"] == "DEFERRE_QUATRE"
+    assert rows[0]["reduction_km_sec"] == pytest.approx(72.5)
+    # Must never match an entry explicitly marked sonNumPmu=False
+    assert rows[1]["place_arrivee"] is None
+    assert rows[1]["deferre"] is None
+
+
+def test_parse_performances_detaillees_converts_epoch_ms_in_europe_paris():
+    paris = ZoneInfo("Europe/Paris")
+    winter_midnight_ms = int(datetime(2026, 11, 15, 0, 0, tzinfo=paris).timestamp() * 1000)
+    summer_midnight_ms = int(datetime(2026, 7, 1, 0, 0, tzinfo=paris).timestamp() * 1000)
+    raw = {
+        "participants": [
+            {
+                "numPmu": 1,
+                "coursesCourues": [
+                    {"date": winter_midnight_ms, "hippodrome": "VINCENNES", "discipline": "ATTELE"},
+                    {"date": summer_midnight_ms, "hippodrome": "CHANTILLY", "discipline": "PLAT"},
+                ],
+            }
+        ]
+    }
+    rows = parse_performances_detaillees(raw, "2026-11-29_R1_C1")
+    assert rows[0]["date_perf"] == "2026-11-15"
+    assert rows[1]["date_perf"] == "2026-07-01"
 
 
 def test_parse_rapports_definitifs_extracts_quinte_bonuses_and_dead_heats():
