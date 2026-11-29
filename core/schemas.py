@@ -168,10 +168,13 @@ class BacktestSummary(BaseModel):
     market_baseline_log_loss: float | None = None
     market_baseline_brier_score: float | None = None
     naive_favorite_roi: float | None = None
+    naive_favorite_hit_rate: float | None = None
+    max_drawdown_eur: float = 0.0
     calibration_bins: list[dict[str, float]] = Field(default_factory=list)
     hit_rate_by_bet_type: dict[str, float] = Field(default_factory=dict)
     roi_by_bet_type: dict[str, float] = Field(default_factory=dict)
     count_by_bet_type: dict[str, int] = Field(default_factory=dict)
+    per_bet_type: dict[str, dict[str, float | int | bool]] = Field(default_factory=dict)
     metrics_by_discipline: dict[str, dict[str, float]] = Field(default_factory=dict)
     slippage_stress_tests: dict[str, dict[str, float]] = Field(default_factory=dict)
     mode: Mode | None = None

@@ -219,50 +219,90 @@ def settle_ticket(candidate: BetCandidate, race_payouts: pd.DataFrame) -> float:
         return float(total)
 
     if bt == "E_QUINTE_PLUS":
-        tier_payouts: dict[str, float] = {}
-        winning_order: list[int] = []
-        has_exact_ordre = False
-        top3_override: list[int] = []
-        for rl, combo, pay in matching_rows:
-            tier_payouts[rl] = pay
-            if rl == "ORDRE" and len(combo) >= 5:
-                winning_order = combo[:5]
-                has_exact_ordre = True
-            elif rl == "DESORDRE" and not winning_order and len(combo) >= 5:
-                winning_order = combo[:5]
-            elif rl == "BONUS_3" and len(combo) >= 3 and not top3_override:
-                top3_override = combo[:3]
+        ordre_rows: list[tuple[list[int], float]] = []
+        desordre_rows: list[tuple[frozenset[int], float]] = []
+        bonus4_rows: list[tuple[frozenset[int], float]] = []
+        bonus3_rows: list[tuple[frozenset[int], float]] = []
 
-        if len(winning_order) < 5:
+        fallback_order: list[int] = []
+        for rl, combo, pay in matching_rows:
+            if rl == "ORDRE" and len(combo) >= 5:
+                if not fallback_order:
+                    fallback_order = combo[:5]
+                ordre_rows.append((combo[:5], pay))
+            elif rl == "DESORDRE" and len(combo) >= 5:
+                if not fallback_order:
+                    fallback_order = combo[:5]
+                desordre_rows.append((frozenset(combo[:5]), pay))
+
+        for rl, combo, pay in matching_rows:
+            if rl == "BONUS_4SUR5":
+                if len(combo) >= 5:
+                    if not fallback_order:
+                        fallback_order = combo[:5]
+                    bonus4_rows.append((frozenset(combo[:5]), pay))
+                elif len(combo) == 4:
+                    bonus4_rows.append((frozenset(combo), pay))
+                elif len(fallback_order) >= 5:
+                    bonus4_rows.append((frozenset(fallback_order[:5]), pay))
+            elif rl == "BONUS_3":
+                if len(combo) >= 3:
+                    bonus3_rows.append((frozenset(combo[:3]), pay))
+                elif len(fallback_order) >= 3:
+                    bonus3_rows.append((frozenset(fallback_order[:3]), pay))
+
+        if not (ordre_rows or desordre_rows or bonus4_rows or bonus3_rows):
             return 0.0
 
-        top5_set = set(winning_order[:5])
-        if has_exact_ordre:
-            top3_set = set(winning_order[:3])
-        elif len(top3_override) >= 3:
-            top3_set = set(top3_override[:3])
-        else:
-            top3_set = set(winning_order[:3])
+        known_top5_sets: list[frozenset[int]] = []
+        for c_ord, _ in ordre_rows:
+            fs = frozenset(c_ord)
+            if fs not in known_top5_sets:
+                known_top5_sets.append(fs)
+        for fs, _ in desordre_rows:
+            if fs not in known_top5_sets:
+                known_top5_sets.append(fs)
+        for fs, _ in bonus4_rows:
+            if len(fs) == 5 and fs not in known_top5_sets:
+                known_top5_sets.append(fs)
 
         eff_b, eff_a = _normalize_5horse_lists(candidate.bases, candidate.associes)
         r = 5 - len(eff_b)
         total = 0.0
         for tail in itertools.combinations(eff_a, r):
             combo_tuple = list(eff_b) + list(tail)
-            t_set = set(combo_tuple)
-            if combo_tuple == winning_order and "ORDRE" in tier_payouts:
-                total += n_units * flexi * tier_payouts["ORDRE"]
-            elif t_set == top5_set and "DESORDRE" in tier_payouts:
-                total += n_units * flexi * tier_payouts["DESORDRE"]
-            elif len(t_set & top5_set) == 4 and "BONUS_4SUR5" in tier_payouts:
-                total += n_units * flexi * tier_payouts["BONUS_4SUR5"]
-            elif (
-                len(top3_set) == 3
-                and top3_set.issubset(t_set)
-                and len(t_set & top5_set) == 3
-                and "BONUS_3" in tier_payouts
-            ):
-                total += n_units * flexi * tier_payouts["BONUS_3"]
+            t_set = frozenset(combo_tuple)
+
+            ord_pay = sum(pay for c_ord, pay in ordre_rows if combo_tuple == c_ord)
+            if ord_pay > 0.0:
+                total += n_units * flexi * ord_pay
+                continue
+
+            des_pay = sum(pay for fs, pay in desordre_rows if t_set == fs)
+            if des_pay > 0.0:
+                total += n_units * flexi * des_pay
+                continue
+
+            b4_pay = sum(
+                pay
+                for fs, pay in bonus4_rows
+                if (len(fs) == 5 and len(t_set & fs) == 4)
+                or (len(fs) == 4 and fs.issubset(t_set))
+            )
+            if b4_pay > 0.0:
+                total += n_units * flexi * b4_pay
+                continue
+
+            in_higher_top5 = any(len(t_set & top5) >= 4 for top5 in known_top5_sets)
+            if not in_higher_top5:
+                b3_pay = sum(
+                    pay
+                    for top3, pay in bonus3_rows
+                    if len(top3) == 3 and top3.issubset(t_set)
+                )
+                if b3_pay > 0.0:
+                    total += n_units * flexi * b3_pay
+
         return float(total)
 
     return 0.0
