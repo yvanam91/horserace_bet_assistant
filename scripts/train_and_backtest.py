@@ -130,6 +130,43 @@ def _prepare_mode_race_slice(race_df: pd.DataFrame, mode: Mode) -> pd.DataFrame:
     return sub
 
 
+def _safe_int(*values: Any, default: int = 0) -> int:
+    for val in values:
+        if val is None or pd.isna(val):
+            continue
+        try:
+            fval = float(val)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(fval):
+            return int(fval)
+    return int(default)
+
+
+def _safe_bool(*values: Any, default: bool = False) -> bool:
+    for val in values:
+        if val is None or pd.isna(val):
+            continue
+        if isinstance(val, str):
+            text = val.strip().lower()
+            if text in {"true", "1", "yes"}:
+                return True
+            if text in {"false", "0", "no", ""}:
+                return False
+        return bool(val)
+    return bool(default)
+
+
+def _safe_str(*values: Any, default: str = "") -> str:
+    for val in values:
+        if val is None or pd.isna(val):
+            continue
+        text = str(val).strip()
+        if text:
+            return text
+    return str(default)
+
+
 def _build_calibration_records(
     races_df: pd.DataFrame,
     df_scored: pd.DataFrame,
@@ -161,10 +198,18 @@ def _build_calibration_records(
         rm = race_meta_map.get(rid, {})
         meta = {
             "race_id": rid,
-            "date": str(rm.get("date") or sub["date"].iloc[0]),
-            "nb_partants": int(rm.get("nb_partants_declares") or len(sub)),
-            "is_quinte": bool(rm.get("is_quinte", bool(sub["is_quinte"].iloc[0]) if "is_quinte" in sub.columns else False)),
-            "is_pick5": bool(rm.get("is_pick5", bool(sub["is_pick5"].iloc[0]) if "is_pick5" in sub.columns else False)),
+            "date": _safe_str(rm.get("date"), sub["date"].iloc[0] if "date" in sub.columns else None),
+            "nb_partants": int(len(sub)),
+            "is_quinte": _safe_bool(
+                rm.get("is_quinte"),
+                sub["is_quinte"].iloc[0] if "is_quinte" in sub.columns else None,
+                default=False,
+            ),
+            "is_pick5": _safe_bool(
+                rm.get("is_pick5"),
+                sub["is_pick5"].iloc[0] if "is_pick5" in sub.columns else None,
+                default=False,
+            ),
             "mode": mode,
         }
         sim = RaceSimulator(wp, stern_lambda=stern_lambda, n_draws=n_draws, seed=1000 + idx)
@@ -228,15 +273,35 @@ def _build_blind_race_reports(
             continue
 
         rm = race_meta_map.get(rid, {})
-        date_str = str(rm.get("date") or sub["date"].iloc[0])
-        discipline = str(rm.get("discipline") or sub["discipline"].iloc[0]).strip().upper()
-        reunion = int(rm.get("reunion") or 1)
-        course = int(rm.get("course") or 1)
-        hippodrome = str(rm.get("hippodrome") or sub.get("hippodrome", pd.Series(["INCONNU"])).iloc[0] or "INCONNU")
-        distance = int(rm.get("distance") or sub.get("distance", pd.Series([0])).iloc[0] or 0)
+        date_str = _safe_str(rm.get("date"), sub["date"].iloc[0] if "date" in sub.columns else None)
+        discipline = _safe_str(
+            rm.get("discipline"),
+            sub["discipline"].iloc[0] if "discipline" in sub.columns else None,
+            default="ATTELE",
+        ).upper()
+        reunion = _safe_int(rm.get("reunion"), default=1)
+        course = _safe_int(rm.get("course"), default=1)
+        hippodrome = _safe_str(
+            rm.get("hippodrome"),
+            sub["hippodrome"].iloc[0] if "hippodrome" in sub.columns else None,
+            default="INCONNU",
+        )
+        distance = _safe_int(
+            rm.get("distance"),
+            sub["distance"].iloc[0] if "distance" in sub.columns else None,
+            default=0,
+        )
         nb_partants = int(len(sub))
-        is_quinte = bool(rm.get("is_quinte", bool(sub["is_quinte"].iloc[0]) if "is_quinte" in sub.columns else False))
-        is_pick5 = bool(rm.get("is_pick5", bool(sub["is_pick5"].iloc[0]) if "is_pick5" in sub.columns else False))
+        is_quinte = _safe_bool(
+            rm.get("is_quinte"),
+            sub["is_quinte"].iloc[0] if "is_quinte" in sub.columns else None,
+            default=False,
+        )
+        is_pick5 = _safe_bool(
+            rm.get("is_pick5"),
+            sub["is_pick5"].iloc[0] if "is_pick5" in sub.columns else None,
+            default=False,
+        )
 
         sim = RaceSimulator(wp, stern_lambda=stern_lambda, n_draws=n_draws, seed=5000 + idx)
         pos_probs = sim.runner_position_probs()
@@ -311,9 +376,9 @@ def _build_blind_race_reports(
             runners_out.append(
                 RunnerReport(
                     num_pmu=num,
-                    nom=str(row.get("nom") or f"N°{num}"),
-                    driver_jockey=str(row.get("driver_jockey") or ""),
-                    entraineur=str(row.get("entraineur") or ""),
+                    nom=_safe_str(row.get("nom"), default=f"N°{num}"),
+                    driver_jockey=_safe_str(row.get("driver_jockey"), default=""),
+                    entraineur=_safe_str(row.get("entraineur"), default=""),
                     p_fondamentale=p_fond,
                     p_predepart=p_pre,
                     p_marche=p_mkt,

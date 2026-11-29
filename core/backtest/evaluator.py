@@ -117,9 +117,9 @@ def _extract_market_probs_and_odds(
         if r.p_marche is not None and np.isfinite(r.p_marche) and r.p_marche > 0.0:
             p_mkt_raw[num] = float(r.p_marche)
         if mode == "PRE_DEPART":
-            cand_odds = (r.cote_live, r.cote_matin)
+            cand_odds: tuple[float | None, ...] = (r.cote_live, r.cote_matin)
         else:
-            cand_odds = (r.cote_matin, r.cote_live)
+            cand_odds = (r.cote_matin,)
         for o in cand_odds:
             if o is not None and np.isfinite(o) and o > 1.0:
                 odds_map[num] = float(o)
@@ -133,10 +133,10 @@ def _extract_market_probs_and_odds(
                 continue
             num = int(num_raw)
             if num not in odds_map:
-                pref_cols = (
+                pref_cols: tuple[str, ...] = (
                     ("cote_live", "cote_matin")
                     if mode == "PRE_DEPART"
-                    else ("cote_matin", "cote_live")
+                    else ("cote_matin",)
                 )
                 for c in pref_cols:
                     if c in cols:

@@ -936,3 +936,178 @@ def test_evaluate_blind_period_empty_and_leakage_guard():
     with pytest.raises(AssertionError, match="Temporal leakage"):
         _assert_no_t3_leakage(leaked_by_id, "T2", "2026-11-01", {"T3_RACE"})
 
+
+def test_nan_race_metadata_and_non_partants_consistency():
+    from scripts.train_and_backtest import (
+        _build_blind_race_reports,
+        _build_calibration_records,
+    )
+
+    rid = "2026-11-10_R1_C3"
+    races_df = pd.DataFrame(
+        [
+            {
+                "race_id": rid,
+                "date": "2026-11-10",
+                "reunion": np.nan,
+                "course": np.nan,
+                "hippodrome": np.nan,
+                "discipline": "ATTELE",
+                "distance": np.nan,
+                "nb_partants_declares": 12.0,  # 3 non-partants vs 9 effective starters
+                "is_quinte": np.nan,
+                "is_pick5": np.nan,
+            }
+        ]
+    )
+    n_effective = 9
+    probs = np.linspace(0.22, 0.04, n_effective)
+    probs = probs / probs.sum()
+    df_scored = pd.DataFrame(
+        [
+            {
+                "race_id": rid,
+                "date": "2026-11-10",
+                "discipline": "ATTELE",
+                "hippodrome": np.nan,
+                "distance": np.nan,
+                "is_quinte": np.nan,
+                "is_pick5": np.nan,
+                "num_pmu": i + 1,
+                "nom": np.nan if i == 0 else f"HORSE_{i + 1}",
+                "driver_jockey": np.nan,
+                "entraineur": np.nan,
+                "p_fondamentale": float(probs[i]),
+                "p_predepart": float(probs[i]),
+                "cote_matin": float(1.0 / (probs[i] * 1.1)),
+                "cote_live": float(1.0 / (probs[i] * 1.1)),
+                "proba_marche_matin": float(probs[i]),
+                "proba_marche_live": float(probs[i]),
+                "variation_cote": 0.0,
+                "alerts": [],
+            }
+            for i in range(n_effective)
+        ]
+    )
+
+    cal_records = _build_calibration_records(
+        races_df, df_scored, stern_lambda=0.85, mode="PREPARATION", n_draws=500
+    )
+    assert len(cal_records) == 1
+    cal_meta = cal_records[0]["race_meta"]
+    assert cal_meta["nb_partants"] == n_effective
+    assert cal_meta["is_quinte"] is False
+    assert cal_meta["is_pick5"] is False
+
+    engine = BetDecisionEngine("ATTELE", OnlinePayoutEstimator.default_fallback("ATTELE"))
+    reports = _build_blind_race_reports(
+        races_df,
+        df_scored,
+        stern_lambda=0.85,
+        decision_engine=engine,
+        mode="PREPARATION",
+        budget_eur=10.0,
+        n_draws=500,
+    )
+    assert rid in reports
+    rep = reports[rid]
+    assert rep.race_meta.nb_partants == n_effective
+    assert rep.race_meta.reunion == 1
+    assert rep.race_meta.course == 1
+    assert rep.race_meta.distance == 0
+    assert rep.race_meta.hippodrome == "INCONNU"
+    assert rep.race_meta.is_quinte is False
+    assert rep.race_meta.is_pick5 is False
+    assert rep.runners[0].nom == "N°1"
+    assert rep.runners[0].driver_jockey == ""
+    assert rep.runners[0].entraineur == ""
+
+
+def test_preparation_mode_baselines_never_leak_cote_live():
+    rid = "2026-11-15_R1_C1"
+    races_df = pd.DataFrame(
+        [
+            {
+                "race_id": rid,
+                "date": "2026-11-15",
+                "reunion": 1,
+                "course": 1,
+                "hippodrome": "VINCENNES",
+                "discipline": "ATTELE",
+                "distance": 2700,
+                "nb_partants_declares": 4,
+                "is_quinte": False,
+                "is_pick5": False,
+            }
+        ]
+    )
+    # cote_matin is missing while cote_live IS populated in participants_df
+    parts_df = pd.DataFrame(
+        [
+            {"race_id": rid, "date": "2026-11-15", "discipline": "ATTELE", "num_pmu": 1, "cote_matin": np.nan, "cote_live": 2.1, "ordre_arrivee": 1},
+            {"race_id": rid, "date": "2026-11-15", "discipline": "ATTELE", "num_pmu": 2, "cote_matin": np.nan, "cote_live": 3.5, "ordre_arrivee": 2},
+            {"race_id": rid, "date": "2026-11-15", "discipline": "ATTELE", "num_pmu": 3, "cote_matin": np.nan, "cote_live": 6.0, "ordre_arrivee": 3},
+            {"race_id": rid, "date": "2026-11-15", "discipline": "ATTELE", "num_pmu": 4, "cote_matin": np.nan, "cote_live": 12.0, "ordre_arrivee": 4},
+        ]
+    )
+    payouts_df = pd.DataFrame(
+        [
+            {"race_id": rid, "bet_type": "E_SIMPLE_GAGNANT", "rank_label": "WIN", "combinaison": [1], "payout_per_base_eur": 2.1, "mise_base_eur": 1.0},
+        ]
+    )
+    runners = [
+        RunnerReport(
+            num_pmu=num,
+            nom=f"H{num}",
+            driver_jockey="DRV",
+            entraineur="TRN",
+            p_fondamentale=p,
+            p_predepart=None,
+            p_marche=None,
+            cote_matin=None,
+            cote_live=live_o,  # even if accidentally populated on report, PREPARATION must ignore it
+            variation_cote=None,
+            edge=None,
+            ev_sg=None,
+            p_place=min(1.0, p * 1.6),
+            p_top4=1.0,
+        )
+        for num, p, live_o in [(1, 0.40, 2.1), (2, 0.30, 3.5), (3, 0.20, 6.0), (4, 0.10, 12.0)]
+    ]
+    report = RaceReport(
+        race_meta=RaceMeta(
+            race_id=rid,
+            date="2026-11-15",
+            reunion=1,
+            course=1,
+            hippodrome="VINCENNES",
+            discipline="ATTELE",
+            distance=2700,
+            nb_partants=4,
+            is_quinte=False,
+            is_pick5=False,
+            mode="PREPARATION",
+            timestamp_utc="2026-11-15T08:00:00Z",
+            readability_score=0.25,
+            entropy_norm=0.75,
+        ),
+        runners=runners,
+        bet_candidates=[],
+        recommendation=Recommendation(
+            bet_type="NO_BET",
+            selection_label="Aucun pari",
+            ticket_cost=0.0,
+            p_hit=0.0,
+            expected_roi=0.0,
+            summary="NO_BET",
+        ),
+    )
+
+    summary = evaluate_blind_period(races_df, parts_df, payouts_df, {rid: report})
+    assert summary.mode == "PREPARATION"
+    assert summary.market_baseline_log_loss is None
+    assert summary.market_baseline_brier_score is None
+    assert summary.naive_favorite_roi is None
+    assert summary.naive_favorite_hit_rate is None
+
+
