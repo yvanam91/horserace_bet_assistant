@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from typing import Any
 
@@ -121,7 +122,8 @@ def _normalize_surface(value: Any) -> str:
 
 
 def _normalize_terrain(value: Any) -> str:
-    text = _ascii_upper(value)
+    text = re.sub(r"[_-]+", " ", _ascii_upper(value)).strip()
+    text = re.sub(r"\s+", " ", text)
     if not text:
         return "INCONNU"
     if "TRES LOURD" in text or "LOURD" in text:
@@ -225,16 +227,14 @@ def build_plat_features(
     out["poids_delta_field"] = (poids - poids_mean).astype(float)
 
     if not pp.empty and "handicap_poids" in pp.columns:
-        pp_poids = pp[["race_id", "num_pmu", "handicap_poids"]].copy()
-        pp_poids["handicap_poids"] = _normalize_weight_kg(pp_poids["handicap_poids"])
-        pp_poids = pp_poids.loc[pp_poids["handicap_poids"].notna()]
-        prev_poids = (
-            pp_poids.groupby(["race_id", "num_pmu"], as_index=False)["handicap_poids"]
-            .first()
-            .rename(columns={"handicap_poids": "_prev_poids"})
-        )
+        prev_poids = pp.drop_duplicates(
+            subset=["race_id", "num_pmu"], keep="first"
+        )[["race_id", "num_pmu", "handicap_poids"]].copy()
+        prev_poids["_prev_poids"] = _normalize_weight_kg(prev_poids["handicap_poids"])
         merged_poids = out[["race_id", "num_pmu"]].merge(
-            prev_poids, on=["race_id", "num_pmu"], how="left"
+            prev_poids[["race_id", "num_pmu", "_prev_poids"]],
+            on=["race_id", "num_pmu"],
+            how="left",
         )
         out["poids_delta_prev"] = (
             poids.to_numpy() - merged_poids["_prev_poids"].to_numpy(dtype=float)
@@ -414,9 +414,9 @@ def build_plat_features(
 
     if not pp.empty and "oeilleres" in pp.columns:
         prev_oeil_df = (
-            pp.groupby(["race_id", "num_pmu"], as_index=False)["oeilleres"]
-            .first()
-            .rename(columns={"oeilleres": "_prev_oeilleres"})
+            pp.drop_duplicates(subset=["race_id", "num_pmu"], keep="first")[
+                ["race_id", "num_pmu", "oeilleres"]
+            ].rename(columns={"oeilleres": "_prev_oeilleres"})
         )
         m_oeil = out[["race_id", "num_pmu"]].merge(
             prev_oeil_df, on=["race_id", "num_pmu"], how="left"

@@ -20,18 +20,19 @@ from core.features.common import (
 
 _D4_CODES = frozenset({"DEFERRE_ANTERIEURS_POSTERIEURS", "DEFERRE_QUATRE", "D4"})
 _PARTIEL_CODES = frozenset(
-    {"DEFERRE_ANTERIEURS", "DEFERRE_POSTERIEURS", "DA", "DP", "DEFERRE_PARTIEL", "PARTIEL"}
-)
-_FERRE_CODES = frozenset(
     {
-        "FERRE",
-        "NON_DEFERRE",
-        "F",
+        "DEFERRE_ANTERIEURS",
+        "DEFERRE_POSTERIEURS",
+        "DA",
+        "DP",
+        "DEFERRE_PARTIEL",
+        "PARTIEL",
         "PROTEGE_ANTERIEURS",
         "PROTEGE_POSTERIEURS",
         "PROTEGE_ANTERIEURS_POSTERIEURS",
     }
 )
+_FERRE_CODES = frozenset({"FERRE", "NON_DEFERRE", "F"})
 
 _DEFERRE_STATE_CODE: dict[str, float] = {
     "D4": 2.0,
@@ -103,12 +104,12 @@ FEATURE_GROUPS_ATTELE: dict[str, str] = {
 }
 
 
-def _classify_deferre(value: Any) -> str:
+def _classify_deferre(value: Any, *, treat_missing_as_ferre: bool = False) -> str:
     if value is None or (isinstance(value, float) and np.isnan(value)):
-        return "INCONNU"
+        return "FERRE" if treat_missing_as_ferre else "INCONNU"
     text = str(value).strip().upper()
     if not text or text == "NAN" or text == "NONE":
-        return "INCONNU"
+        return "FERRE" if treat_missing_as_ferre else "INCONNU"
     if text in _D4_CODES:
         return "D4"
     if text in _PARTIEL_CODES:
@@ -162,30 +163,47 @@ def build_attele_features(
 
     pp = _prepare_point_in_time_past_perfs(out, past_perfs_df)
 
-    # 1. Shoeing state & transition vs prior race
+    # 1. Shoeing state & transition vs immediately preceding race (perf_idx == 0)
+    if not pp.empty and "deferre" in pp.columns:
+        prev_def = (
+            pp.drop_duplicates(subset=["race_id", "num_pmu"], keep="first")[
+                ["race_id", "num_pmu", "deferre"]
+            ]
+            .rename(columns={"deferre": "_prev_deferre"})
+            .assign(_has_prior_perf=True)
+        )
+        merged_def = out[["race_id", "num_pmu"]].merge(
+            prev_def, on=["race_id", "num_pmu"], how="left"
+        )
+        has_prior_perf = merged_def["_has_prior_perf"].notna().tolist()
+        prev_states = [
+            _classify_deferre(val, treat_missing_as_ferre=True)
+            if has_prior
+            else "INCONNU"
+            for val, has_prior in zip(
+                merged_def["_prev_deferre"].tolist(), has_prior_perf
+            )
+        ]
+    else:
+        has_prior_perf = [False] * len(out)
+        prev_states = ["INCONNU"] * len(out)
+
+    nb_courses = _numeric_series(out, "nb_courses_courues").fillna(0.0).tolist()
     curr_raw = (
         out["deferre"].tolist()
         if "deferre" in out.columns
         else [None] * len(out)
     )
-    curr_states = [_classify_deferre(v) for v in curr_raw]
+    curr_states = [
+        _classify_deferre(
+            val, treat_missing_as_ferre=(has_prior or courses > 0.0)
+        )
+        for val, has_prior, courses in zip(curr_raw, has_prior_perf, nb_courses)
+    ]
     out["deferre_state"] = curr_states
     out["deferre_state_code"] = [
         _DEFERRE_STATE_CODE[s] for s in curr_states
     ]
-
-    if not pp.empty and "deferre" in pp.columns:
-        prev_def = (
-            pp.groupby(["race_id", "num_pmu"], as_index=False)["deferre"]
-            .first()
-            .rename(columns={"deferre": "_prev_deferre"})
-        )
-        merged_def = out[["race_id", "num_pmu"]].merge(
-            prev_def, on=["race_id", "num_pmu"], how="left"
-        )
-        prev_states = [_classify_deferre(v) for v in merged_def["_prev_deferre"].tolist()]
-    else:
-        prev_states = ["INCONNU"] * len(out)
 
     transitions = [
         _compute_ferrure_transition(c, p) for c, p in zip(curr_states, prev_states)

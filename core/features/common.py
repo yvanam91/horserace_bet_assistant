@@ -591,12 +591,27 @@ def tag_turfin_alerts(row: dict[str, Any], discipline: str) -> list[dict[str, An
     return alerts
 
 
+_ALERT_RELEVANT_COLS: tuple[str, ...] = (
+    "discipline",
+    "ferrure_transition",
+    "avis_entraineur",
+    "cote_matin",
+    "cote_live",
+    "variation_cote",
+)
+
+
 def attach_alerts_column(df: pd.DataFrame, discipline: str | None = None) -> pd.DataFrame:
     """Compute and attach the ``alerts`` list column for each row in ``df``."""
     if df.empty:
         df["alerts"] = pd.Series(dtype=object)
         return df
-    records = df.to_dict(orient="records")
+    cols = [col for col in _ALERT_RELEVANT_COLS if col in df.columns]
+    records = (
+        df[cols].to_dict(orient="records")
+        if cols
+        else [{} for _ in range(len(df))]
+    )
     df["alerts"] = [
         tag_turfin_alerts(rec, discipline or str(rec.get("discipline") or ""))
         for rec in records
@@ -708,12 +723,12 @@ def build_common_features(
     # 4. Past-performance common features (rest days, class ratio)
     pp = _prepare_point_in_time_past_perfs(df, past_perfs_df)
     if not pp.empty:
-        # Rest days from most recent past perf
+        # Rest days from strictly the immediately preceding past perf (perf_idx == 0)
         if "date_perf" in pp.columns:
             latest_perf = (
-                pp.groupby(["race_id", "num_pmu"], as_index=False)["date_perf"]
-                .first()
-                .rename(columns={"date_perf": "_last_date_perf"})
+                pp.drop_duplicates(subset=["race_id", "num_pmu"], keep="first")[
+                    ["race_id", "num_pmu", "date_perf"]
+                ].rename(columns={"date_perf": "_last_date_perf"})
             )
             merged_dates = df[["race_id", "num_pmu", "date"]].merge(
                 latest_perf, on=["race_id", "num_pmu"], how="left"

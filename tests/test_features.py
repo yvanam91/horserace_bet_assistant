@@ -875,3 +875,273 @@ def test_non_contiguous_index_hectogram_weights_and_alert_discipline_scoping():
     }
     assert tag_turfin_alerts(fav_row, "ATTELE") == []
 
+
+def test_perf_idx_zero_missing_never_pulls_older_past_perf():
+    # ATTELE: perf_idx=0 has deferre=None & date_perf=None; perf_idx=1 has DEFERRE_QUATRE & date_perf
+    df_att = pd.DataFrame([
+        {
+            "race_id": "A_SKIP",
+            "date": "2026-11-10",
+            "discipline": "ATTELE",
+            "hippodrome": "VINCENNES",
+            "distance": 2700,
+            "handicap_distance": 2700,
+            "num_pmu": 1,
+            "deferre": "FERRE",
+            "avis_entraineur": "NEUTRE",
+            "musique": "4a1a",
+            "driver_jockey": "D1",
+            "entraineur": "E1",
+            "nb_courses_courues": 5,
+        },
+    ])
+    pp_att = pd.DataFrame([
+        {
+            "race_id": "A_SKIP",
+            "num_pmu": 1,
+            "perf_idx": 0,
+            "deferre": None,
+            "date_perf": None,
+            "reduction_km_sec": None,
+            "allocation": 20000,
+        },
+        {
+            "race_id": "A_SKIP",
+            "num_pmu": 1,
+            "perf_idx": 1,
+            "deferre": "DEFERRE_QUATRE",
+            "date_perf": "2026-10-01",
+            "reduction_km_sec": 73.0,
+            "allocation": 20000,
+        },
+    ])
+    common_att = build_common_features(df_att, pp_att)
+    enriched_att, _ = build_attele_features(common_att, pp_att)
+    # Must NOT pull DEFERRE_QUATRE or date_perf from perf_idx=1
+    assert enriched_att["ferrure_transition"].iloc[0] == "FERRE_HABITUDE"
+    assert pd.isna(enriched_att["jours_repos"].iloc[0])
+
+    # PLAT: perf_idx=0 has oeilleres=None & handicap_poids=None; perf_idx=1 has values
+    df_plt = pd.DataFrame([
+        {
+            "race_id": "P_SKIP",
+            "date": "2026-11-10",
+            "discipline": "PLAT",
+            "hippodrome": "CHANTILLY",
+            "distance": 1600,
+            "nb_partants_effectifs": 12,
+            "num_pmu": 1,
+            "place_corde": 3,
+            "handicap_poids": 58.0,
+            "oeilleres": "OEILLERES_CLASSIQUES",
+            "surface": "GAZON",
+            "terrain": "BON",
+            "musique": "3p2p",
+            "driver_jockey": "J1",
+            "entraineur": "E1",
+            "nb_courses_courues": 4,
+        },
+    ])
+    pp_plt = pd.DataFrame([
+        {
+            "race_id": "P_SKIP",
+            "num_pmu": 1,
+            "perf_idx": 0,
+            "oeilleres": None,
+            "handicap_poids": None,
+            "date_perf": None,
+        },
+        {
+            "race_id": "P_SKIP",
+            "num_pmu": 1,
+            "perf_idx": 1,
+            "oeilleres": "SANS_OEILLERES",
+            "handicap_poids": 56.0,
+            "date_perf": "2026-10-05",
+        },
+    ])
+    common_plt = build_common_features(df_plt, pp_plt)
+    enriched_plt, _ = build_plat_features(common_plt, pp_plt)
+    assert enriched_plt["oeilleres_transition"].iloc[0] == "INCONNU"
+    assert pd.isna(enriched_plt["poids_delta_prev"].iloc[0])
+    assert pd.isna(enriched_plt["jours_repos"].iloc[0])
+
+
+def test_attele_protege_as_partiel_and_omitted_deferre_as_ferre():
+    df = pd.DataFrame([
+        # 1: PROTEGE_* today -> PARTIEL -> DEFERRE_PARTIEL
+        {
+            "race_id": "A_DOM",
+            "date": "2026-11-12",
+            "discipline": "ATTELE",
+            "hippodrome": "VINCENNES",
+            "distance": 2700,
+            "handicap_distance": 2700,
+            "num_pmu": 1,
+            "deferre": "PROTEGE_ANTERIEURS_POSTERIEURS",
+            "musique": "3a",
+            "nb_courses_courues": 6,
+        },
+        # 2: Omitted deferre (None) on non-debutant today after D4 -> REFERRE_APRES_D4
+        {
+            "race_id": "A_DOM",
+            "date": "2026-11-12",
+            "discipline": "ATTELE",
+            "hippodrome": "VINCENNES",
+            "distance": 2700,
+            "handicap_distance": 2700,
+            "num_pmu": 2,
+            "deferre": None,
+            "musique": "2a",
+            "nb_courses_courues": 8,
+        },
+        # 3: Omitted deferre (None) today after PROTEGE_POSTERIEURS (PARTIEL) -> REFERRE_APRES_PARTIEL
+        {
+            "race_id": "A_DOM",
+            "date": "2026-11-12",
+            "discipline": "ATTELE",
+            "hippodrome": "VINCENNES",
+            "distance": 2700,
+            "handicap_distance": 2700,
+            "num_pmu": 3,
+            "deferre": None,
+            "musique": "4a",
+            "nb_courses_courues": 7,
+        },
+        # 4: D4 today after omitted deferre (None -> FERRE) at perf_idx=0 -> D4_1RE_FOIS
+        {
+            "race_id": "A_DOM",
+            "date": "2026-11-12",
+            "discipline": "ATTELE",
+            "hippodrome": "VINCENNES",
+            "distance": 2700,
+            "handicap_distance": 2700,
+            "num_pmu": 4,
+            "deferre": "DEFERRE_QUATRE",
+            "musique": "5a",
+            "nb_courses_courues": 5,
+            "cote_matin": 22.0,
+            "cote_live": 18.0,
+        },
+        # 5: Debutant with no past_perfs and deferre=None -> INCONNU
+        {
+            "race_id": "A_DOM",
+            "date": "2026-11-12",
+            "discipline": "ATTELE",
+            "hippodrome": "VINCENNES",
+            "distance": 2700,
+            "handicap_distance": 2700,
+            "num_pmu": 5,
+            "deferre": None,
+            "musique": "",
+            "nb_courses_courues": 0,
+        },
+    ])
+    pp = pd.DataFrame([
+        {"race_id": "A_DOM", "num_pmu": 1, "perf_idx": 0, "deferre": "FERRE", "date_perf": "2026-10-20"},
+        {"race_id": "A_DOM", "num_pmu": 2, "perf_idx": 0, "deferre": "DEFERRE_QUATRE", "date_perf": "2026-10-20"},
+        {"race_id": "A_DOM", "num_pmu": 3, "perf_idx": 0, "deferre": "PROTEGE_POSTERIEURS", "date_perf": "2026-10-20"},
+        {"race_id": "A_DOM", "num_pmu": 4, "perf_idx": 0, "deferre": None, "date_perf": "2026-10-20"},
+    ])
+    common = build_common_features(df, pp)
+    enriched, _ = build_attele_features(common, pp)
+
+    states = dict(zip(enriched["num_pmu"], enriched["deferre_state"]))
+    transitions = dict(zip(enriched["num_pmu"], enriched["ferrure_transition"]))
+    assert states == {1: "PARTIEL", 2: "FERRE", 3: "FERRE", 4: "D4", 5: "INCONNU"}
+    assert transitions == {
+        1: "DEFERRE_PARTIEL",
+        2: "REFERRE_APRES_D4",
+        3: "REFERRE_APRES_PARTIEL",
+        4: "D4_1RE_FOIS",
+        5: "INCONNU",
+    }
+    # Verify alerts column on runner 2 and runner 4
+    alerts_by_num = dict(zip(enriched["num_pmu"], enriched["alerts"]))
+    assert "REFERRE_APRES_D4" in {a["code"] for a in alerts_by_num[2]}
+    assert "D4_1RE_FOIS_OUTSIDER" in {a["code"] for a in alerts_by_num[4]}
+
+
+def test_plat_normalize_terrain_underscore_and_hyphen_codes():
+    df = pd.DataFrame([
+        {
+            "race_id": "P_T1",
+            "date": "2026-11-12",
+            "discipline": "PLAT",
+            "hippodrome": "LONGCHAMP",
+            "distance": 2000,
+            "nb_partants_effectifs": 10,
+            "num_pmu": 1,
+            "place_corde": 2,
+            "handicap_poids": 57.0,
+            "surface": "GAZON",
+            "terrain": "TRES_SOUPLE",
+            "musique": "1p",
+        },
+        {
+            "race_id": "P_T2",
+            "date": "2026-11-12",
+            "discipline": "PLAT",
+            "hippodrome": "LONGCHAMP",
+            "distance": 2000,
+            "nb_partants_effectifs": 10,
+            "num_pmu": 1,
+            "place_corde": 2,
+            "handicap_poids": 57.0,
+            "surface": "GAZON",
+            "terrain": "BON_SOUPLE",
+            "musique": "2p",
+        },
+        {
+            "race_id": "P_T3",
+            "date": "2026-11-12",
+            "discipline": "PLAT",
+            "hippodrome": "LONGCHAMP",
+            "distance": 2000,
+            "nb_partants_effectifs": 10,
+            "num_pmu": 1,
+            "place_corde": 2,
+            "handicap_poids": 57.0,
+            "surface": "GAZON",
+            "terrain": "BON-SOUPLE",
+            "musique": "3p",
+        },
+        {
+            "race_id": "P_T4",
+            "date": "2026-11-12",
+            "discipline": "PLAT",
+            "hippodrome": "LONGCHAMP",
+            "distance": 2000,
+            "nb_partants_effectifs": 10,
+            "num_pmu": 1,
+            "place_corde": 2,
+            "handicap_poids": 57.0,
+            "surface": "GAZON",
+            "terrain": "TRES_LOURD",
+            "musique": "4p",
+        },
+    ])
+    pp = pd.DataFrame([
+        {
+            "race_id": "P_T1",
+            "num_pmu": 1,
+            "perf_idx": 0,
+            "date_perf": "2026-10-15",
+            "place_arrivee": 1,
+            "surface": "GAZON",
+            "terrain": "Très souple",
+            "distance": 2000,
+        },
+    ])
+    common = build_common_features(df, pp)
+    enriched, _ = build_plat_features(common, pp)
+    souplesse_by_race = dict(zip(enriched["race_id"], enriched["terrain_souplesse"]))
+    assert souplesse_by_race == {
+        "P_T1": 5.0,  # TRES_SOUPLE (not 4.0 SOUPLE)
+        "P_T2": 3.0,  # BON_SOUPLE (not 4.0 SOUPLE)
+        "P_T3": 3.0,  # BON-SOUPLE (not 4.0 SOUPLE)
+        "P_T4": 7.0,  # TRES_LOURD -> LOURD
+    }
+    assert enriched.loc[enriched["race_id"] == "P_T1", "terrain_podium_rate_hist"].iloc[0] == pytest.approx(1.0)
+
+
