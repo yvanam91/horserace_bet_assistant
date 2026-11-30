@@ -25,7 +25,16 @@ from core.config import (
     FLEXI_OPTIONS,
     HIT_RATE_GUARDRAILS,
 )
-from core.schemas import BetCandidate, RaceReport
+from core.llm.race_analyst import (
+    DEFAULT_GEMINI_MODEL,
+    MAX_CHAT_HISTORY_MESSAGES,
+    MAX_USER_MESSAGE_CHARS,
+    MissingApiKeyError,
+    RaceAnalystError,
+    chat_about_race,
+    generate_race_briefing,
+)
+from core.schemas import BetCandidate, RaceReport, SuggestedTicket
 from core.tools import (
     DEFAULT_ARTIFACTS_DIR,
     DEFAULT_BACKTEST_REPORT_PATH,
@@ -111,28 +120,178 @@ def _format_alerts_badges(alerts: list[Any]) -> str:
     )
 
 
-def _render_recommendation_banner(report: RaceReport) -> None:
+def _render_event_tickets_card(event_tickets: list[SuggestedTicket]) -> None:
+    if not event_tickets:
+        return
+    for ticket in event_tickets:
+        bt_label = BET_LABELS.get(ticket.bet_type, ticket.bet_type)
+        with st.container(border=True):
+            st.markdown(f"**🎯 Proposition {bt_label}** — `{ticket.selection_label}`")
+            c1, c2, c3, c4, c5 = st.columns(5)
+            c1.metric("Coût du ticket", f"{ticket.ticket_cost:.2f} €")
+            c2.metric("Proba de succès", f"{ticket.p_hit * 100:.1f} %")
+            c3.metric("Rapport estimé si gagnant", f"{ticket.estimated_win_payout:.2f} €")
+            c4.metric("Retour moyen (EV)", f"{ticket.expected_payout:.2f} €")
+            c5.metric("ROI attendu", f"{ticket.expected_roi * 100:+.1f} %")
+            if ticket.bet_type == "E_QUINTE_PLUS" and ticket.p_hit_breakdown:
+                bd = ticket.p_hit_breakdown
+                st.caption(
+                    f"Décomposition Quinté+ : Ordre {bd.get('ordre', 0.0) * 100:.2f} % · "
+                    f"Désordre {bd.get('desordre', 0.0) * 100:.1f} % · "
+                    f"Bonus 4sur5 {bd.get('bonus_4sur5', 0.0) * 100:.1f} % · "
+                    f"Bonus 3 {bd.get('bonus_3', 0.0) * 100:.1f} %"
+                )
+            if ticket.reason:
+                st.caption(ticket.reason)
+
+
+def _render_ai_panel(report: RaceReport, cache_key: tuple[Any, ...], force_refresh: bool) -> None:
+    briefing_cache: dict[tuple[Any, ...], dict[str, str]] = st.session_state.setdefault(
+        "ai_briefing_cache", {}
+    )
+    if st.session_state.get("ai_chat_race_key") != cache_key:
+        st.session_state["ai_chat_race_key"] = cache_key
+        st.session_state["ai_chat_history"] = []
+
+    hdr_col, btn_col = st.columns([4.5, 1.2])
+    with hdr_col:
+        st.markdown(f"#### 🤖 Avis de l'IA (`{DEFAULT_GEMINI_MODEL}`)")
+    with btn_col:
+        regen_clicked = st.button(
+            "🔄 Régénérer l'avis",
+            key=f"regen_ai_{report.race_meta.race_id}_{report.race_meta.mode}",
+            width="stretch",
+        )
+
+    if force_refresh or regen_clicked or cache_key not in briefing_cache:
+        with st.spinner(f"Génération de l'avis IA ({DEFAULT_GEMINI_MODEL})..."):
+            try:
+                text = generate_race_briefing(report)
+                briefing_cache[cache_key] = {"status": "ok", "content": text}
+            except MissingApiKeyError as exc:
+                briefing_cache[cache_key] = {"status": "missing_key", "content": str(exc)}
+            except RaceAnalystError as exc:
+                briefing_cache[cache_key] = {"status": "error", "content": str(exc)}
+
+    cached = briefing_cache.get(cache_key) or {}
+    status = cached.get("status", "error")
+    content = cached.get("content", "")
+
+    if status == "missing_key":
+        st.info(
+            "Clé API Gemini non configurée : ajoutez `GEMINI_API_KEY=votre_cle` dans le "
+            "fichier `.env` à la racine du projet puis cliquez sur **Régénérer l'avis** "
+            "pour activer la synthèse automatique et le mini-chat."
+        )
+        return
+    if status == "error":
+        st.warning(content or "Avis IA momentanément indisponible.")
+    else:
+        with st.container(border=True):
+            st.markdown(content)
+
+    # Mini-chat strictly scoped to the loaded race
+    st.markdown("**💬 Interroger l'IA sur cette course**")
+    chat_history: list[dict[str, str]] = list(st.session_state.get("ai_chat_history") or [])
+    for msg in chat_history:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+
+    with st.form(
+        key=f"ai_chat_form_{report.race_meta.race_id}_{report.race_meta.mode}",
+        clear_on_submit=True,
+    ):
+        q_col, send_col = st.columns([5.0, 1.0])
+        with q_col:
+            user_question = st.text_input(
+                "Question sur cette course",
+                placeholder="Ex. Compare le 4 et le 7, ou simule un Quinté 2 bases 1-2 avec 3-4-5-6 en Flexi 50 %...",
+                max_chars=MAX_USER_MESSAGE_CHARS,
+                label_visibility="collapsed",
+            )
+        with send_col:
+            submitted = st.form_submit_button("Envoyer", width="stretch")
+
+    if chat_history:
+        if st.button(
+            "Effacer la discussion",
+            key=f"reset_chat_{report.race_meta.race_id}_{report.race_meta.mode}",
+        ):
+            st.session_state["ai_chat_history"] = []
+            st.rerun()
+
+    if submitted and user_question.strip():
+        stern_lambda, payout_est = load_race_sim_params(
+            report.race_meta.discipline,
+            mode=report.race_meta.mode,
+            artifacts_dir=DEFAULT_ARTIFACTS_DIR,
+        )
+        with st.spinner("Analyse de votre question..."):
+            try:
+                _, updated = chat_about_race(
+                    report,
+                    history=chat_history,
+                    user_message=user_question,
+                    stern_lambda=stern_lambda,
+                    payout_estimator=payout_est,
+                )
+                st.session_state["ai_chat_history"] = updated[-MAX_CHAT_HISTORY_MESSAGES:]
+                st.rerun()
+            except MissingApiKeyError:
+                st.info("Renseignez `GEMINI_API_KEY` dans `.env` pour utiliser le mini-chat.")
+            except (RaceAnalystError, ValueError) as exc:
+                st.warning(str(exc))
+
+
+def _render_recommendation_and_ai_section(
+    report: RaceReport,
+    cache_key: tuple[Any, ...],
+    force_ai_refresh: bool = False,
+) -> None:
+    st.subheader("Recommandation")
     rec = report.recommendation
     meta = report.race_meta
     readability_txt = _readability_label(meta.readability_score)
     bet_label = BET_LABELS.get(rec.bet_type, rec.bet_type)
 
-    if rec.bet_type == "NO_BET":
-        st.warning(
-            f"**RECOMMANDATION : Passer son tour** — {rec.summary}\n\n"
-            f"Lisibilité : **{readability_txt}** (indice {meta.readability_score * 100:.0f} %, "
-            f"entropie {meta.entropy_norm * 100:.0f} %)"
-        )
-    else:
+    if rec.tier == "OPPORTUNITE" and rec.bet_type != "NO_BET":
+        expected_ret = rec.ticket_cost * (1.0 + rec.expected_roi)
         st.success(
-            f"**RECOMMANDATION : {bet_label}** — `{rec.selection_label}` — "
+            f"**🟢 OPPORTUNITÉ (ROIste) : {bet_label}** — `{rec.selection_label}` — "
             f"Mise : **{rec.ticket_cost:.2f} €**\n\n"
             f"Lisibilité : **{readability_txt}** ({meta.readability_score * 100:.0f} %) | "
             f"Proba de succès : **{rec.p_hit * 100:.1f} %** | "
+            f"Rapport estimé si gagnant : **{rec.estimated_win_payout:.2f} €** | "
+            f"Retour moyen (EV) : **{expected_ret:.2f} €** | "
             f"ROI attendu : **{rec.expected_roi * 100:+.1f} %**"
         )
+    elif rec.tier == "TICKET_PLAISIR" and rec.pleasure_ticket is not None:
+        pt = rec.pleasure_ticket
+        pt_label = BET_LABELS.get(pt.bet_type, pt.bet_type)
+        st.info(
+            f"**🟡 TICKET PLAISIR (pari risqué, course lisible) : {pt_label}** — "
+            f"`{pt.selection_label}` — Mise réduite conseillée : **{pt.ticket_cost:.2f} €**\n\n"
+            f"Lisibilité : **{readability_txt}** ({meta.readability_score * 100:.0f} %) | "
+            f"Proba de succès : **{pt.p_hit * 100:.1f} %** | "
+            f"Rapport estimé si gagnant : **{pt.estimated_win_payout:.2f} €** | "
+            f"Retour moyen (EV) : **{pt.expected_payout:.2f} €** | "
+            f"ROI attendu : **{pt.expected_roi * 100:+.1f} %**\n\n"
+            f"*{pt.reason}*"
+        )
+    else:
+        st.warning(
+            f"**🔴 COURSE À ÉVITER** — {rec.summary}\n\n"
+            f"Lisibilité : **{readability_txt}** (indice {meta.readability_score * 100:.0f} %, "
+            f"entropie {meta.entropy_norm * 100:.0f} %)"
+        )
 
-    with st.expander("Voir pourquoi ce pari (trace complète de décision)"):
+    _render_event_tickets_card(rec.event_tickets)
+    _render_ai_panel(report, cache_key=cache_key, force_refresh=force_ai_refresh)
+
+
+def _render_decision_trace(report: RaceReport) -> None:
+    st.divider()
+    with st.expander("Trace complète de décision (7 familles PMU)"):
         if not report.bet_candidates:
             st.info("Aucun candidat évalué.")
             return
@@ -146,7 +305,8 @@ def _render_recommendation_banner(report: RaceReport) -> None:
                     "Flexi": f"{int(round(c.flexi * 100))} %",
                     "Coût (€)": round(c.ticket_cost, 2),
                     "Proba (%)": round(c.p_hit * 100.0, 1),
-                    "Gain espéré (€)": round(c.expected_payout, 2),
+                    "Rapport si gagnant (€)": round(c.estimated_win_payout, 2),
+                    "Retour moyen EV (€)": round(c.expected_payout, 2),
                     "ROI attendu (%)": round(c.expected_roi * 100.0, 1),
                     "Score risque-ajusté": round(c.risk_adjusted_score, 3),
                     "Motif": c.reason,
@@ -156,6 +316,7 @@ def _render_recommendation_banner(report: RaceReport) -> None:
 
 
 def _render_runners_table(report: RaceReport) -> None:
+    st.divider()
     mode = report.race_meta.mode
     rows = []
     for r in report.runners:
@@ -186,7 +347,8 @@ def _render_runners_table(report: RaceReport) -> None:
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
 
 
-def _render_runner_detail_column(report: RaceReport) -> None:
+def _render_runner_detail_section(report: RaceReport) -> None:
+    st.divider()
     st.subheader("Détail cheval sélectionné (SHAP & Turfin)")
     runner_options = [r.num_pmu for r in report.runners]
     runner_names = {r.num_pmu: f"N°{r.num_pmu} — {r.nom}" for r in report.runners}
@@ -247,7 +409,8 @@ def _render_runner_detail_column(report: RaceReport) -> None:
             st.markdown(f"- {icon} **{al.label or al.code}**{insight_extra} : {al.message}")
 
 
-def _render_ticket_simulator_column(report: RaceReport) -> None:
+def _render_ticket_simulator_section(report: RaceReport) -> None:
+    st.divider()
     st.subheader("Simulateur de ticket perso")
     race_key = report.race_meta.race_id
 
@@ -323,11 +486,12 @@ def _render_ticket_simulator_column(report: RaceReport) -> None:
     if not sim.eligible:
         st.warning(sim.notes or "Ticket non éligible sur cette course.")
 
-    m1, m2, m3, m4 = st.columns(4)
+    m1, m2, m3, m4, m5 = st.columns(5)
     m1.metric("Coût du ticket", f"{sim.ticket_cost:.2f} €", f"{sim.n_combos} comb.")
     m2.metric("Proba de succès", f"{sim.p_hit * 100:.1f} %")
-    m3.metric("Gain espéré", f"{sim.expected_payout:.2f} €")
-    m4.metric("ROI attendu", f"{sim.expected_roi * 100:+.1f} %")
+    m3.metric("Rapport estimé si gagnant", f"{sim.estimated_win_payout:.2f} €")
+    m4.metric("Retour moyen (EV)", f"{sim.expected_payout:.2f} €")
+    m5.metric("ROI attendu", f"{sim.expected_roi * 100:+.1f} %")
 
     if sim.notes and sim.eligible:
         st.caption(sim.notes)
@@ -472,14 +636,15 @@ def _render_tab_analyse() -> None:
     if report is None:
         return
 
-    _render_recommendation_banner(report)
+    _render_recommendation_and_ai_section(
+        report,
+        cache_key=cache_key,
+        force_ai_refresh=bool(refresh_clicked),
+    )
+    _render_runner_detail_section(report)
+    _render_ticket_simulator_section(report)
     _render_runners_table(report)
-
-    left_col, right_col = st.columns(2)
-    with left_col:
-        _render_runner_detail_column(report)
-    with right_col:
-        _render_ticket_simulator_column(report)
+    _render_decision_trace(report)
 
 
 def _render_tab_backtest() -> None:

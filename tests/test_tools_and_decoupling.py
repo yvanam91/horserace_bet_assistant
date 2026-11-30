@@ -951,3 +951,36 @@ def test_simulate_ticket_estimated_win_payout_matches_single_odds_and_handles_ze
     assert sim_inelig.p_hit == 0.0
     assert sim_inelig.estimated_win_payout == 0.0
 
+
+def test_streamlit_tab1_renders_six_stacked_sections_in_exact_order():
+    app_path = Path("app/streamlit_app.py")
+    src = app_path.read_text(encoding="utf-8")
+    tree = ast.parse(src)
+
+    tab_fn = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_render_tab_analyse"
+    )
+    called_renderers: list[str] = []
+    for node in ast.walk(tab_fn):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id.startswith("_render_"):
+                called_renderers.append(node.func.id)
+
+    expected_order = [
+        "_render_recommendation_and_ai_section",
+        "_render_runner_detail_section",
+        "_render_ticket_simulator_section",
+        "_render_runners_table",
+        "_render_decision_trace",
+    ]
+    assert called_renderers == expected_order
+    # Full-width stacked layout (no 2-column split wrapping detail + simulator)
+    assert "Rapport estimé si gagnant" in src
+    assert "Retour moyen (EV)" in src
+    assert "Gain espéré" not in src
+    assert "ai_briefing_cache" in src
+    assert "ai_chat_race_key" in src
+
+
