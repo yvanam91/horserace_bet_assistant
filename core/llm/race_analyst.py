@@ -13,11 +13,14 @@ from core.schemas import RaceReport
 from core.tools import explain_runner, get_domain_insight, simulate_ticket
 
 DEFAULT_GEMINI_MODEL: str = "gemini-4-argon"
+DEFAULT_ENV_PATH: Path = Path(__file__).resolve().parent.parent.parent / ".env"
 MAX_USER_MESSAGE_CHARS: int = 600
 MAX_CHAT_HISTORY_MESSAGES: int = 12
 MAX_TOOL_ROUNDS: int = 3
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_DELIMITER_TAG_RE = re.compile(r"</?\s*(?:USER_MESSAGE|RACE_DATA_JSON)\s*>", re.IGNORECASE)
+_QUOTED_VALUE_RE = re.compile(r"""^(["'])(.*)\1(?:\s+#.*)?$""")
 
 
 class MissingApiKeyError(RuntimeError):
@@ -34,14 +37,18 @@ def _scrub_secret(text: str, secret: str | None) -> str:
     return text.replace(secret, "[REDACTED]")
 
 
-def _sanitize_user_text(raw: str) -> str:
-    cleaned = _CONTROL_CHAR_RE.sub("", str(raw or "")).strip()
-    if len(cleaned) > MAX_USER_MESSAGE_CHARS:
-        cleaned = cleaned[:MAX_USER_MESSAGE_CHARS].rstrip()
+def _sanitize_text(raw: str, *, max_chars: int | None = None) -> str:
+    cleaned = _DELIMITER_TAG_RE.sub("", _CONTROL_CHAR_RE.sub("", str(raw or ""))).strip()
+    if max_chars is not None and len(cleaned) > max_chars:
+        cleaned = cleaned[:max_chars].rstrip()
     return cleaned
 
 
-def load_gemini_api_key(env_path: Path = Path(".env")) -> str | None:
+def _sanitize_user_text(raw: str) -> str:
+    return _sanitize_text(raw, max_chars=MAX_USER_MESSAGE_CHARS)
+
+
+def load_gemini_api_key(env_path: Path = DEFAULT_ENV_PATH) -> str | None:
     """Resolve GEMINI_API_KEY from process environment first, then local .env file."""
     env_val = os.environ.get("GEMINI_API_KEY")
     if env_val is not None and env_val.strip():
@@ -64,8 +71,9 @@ def load_gemini_api_key(env_path: Path = Path(".env")) -> str | None:
         if key.strip() != "GEMINI_API_KEY":
             continue
         val = val.strip()
-        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
-            val = val[1:-1].strip()
+        quoted_match = _QUOTED_VALUE_RE.match(val)
+        if quoted_match:
+            val = quoted_match.group(2).strip()
         elif " #" in val:
             val = val.split(" #", 1)[0].strip()
         return val if val else None
@@ -83,7 +91,7 @@ def _resolve_model(model: str | None) -> str:
 def _build_genai_client(
     api_key: str | None,
     client: Any | None,
-    env_path: Path = Path(".env"),
+    env_path: Path = DEFAULT_ENV_PATH,
 ) -> tuple[Any, str | None]:
     if client is not None:
         return client, api_key
@@ -329,9 +337,16 @@ def _execute_whitelisted_tool(
             return explain_runner(report, num_pmu).model_dump()
         if name == "simulate_ticket":
             bet_type = str(args["bet_type"])
-            bases = [int(x) for x in (args.get("bases") or [])]
-            associes = [int(x) for x in (args.get("associes") or [])]
-            flexi = float(args.get("flexi", 1.0))
+            raw_bases = args.get("bases")
+            raw_associes = args.get("associes")
+            if not isinstance(raw_bases, list):
+                raise ValueError("`bases` doit être une liste d'entiers.")
+            if raw_associes is not None and not isinstance(raw_associes, list):
+                raise ValueError("`associes` doit être une liste d'entiers.")
+            bases = [int(x) for x in raw_bases]
+            associes = [int(x) for x in (raw_associes or [])]
+            raw_flexi = args.get("flexi")
+            flexi = 1.0 if raw_flexi is None else float(raw_flexi)
             return simulate_ticket(
                 report,
                 bet_type=bet_type,
@@ -389,7 +404,7 @@ def generate_race_briefing(
     api_key: str | None = None,
     client: Any = None,
     model: str | None = None,
-    env_path: Path = Path(".env"),
+    env_path: Path = DEFAULT_ENV_PATH,
 ) -> str:
     """Generate an automatic natural-language French race briefing with gemini-4-argon."""
     genai_client, resolved_key = _build_genai_client(api_key, client, env_path=env_path)
@@ -438,7 +453,7 @@ def chat_about_race(
     api_key: str | None = None,
     client: Any = None,
     model: str | None = None,
-    env_path: Path = Path(".env"),
+    env_path: Path = DEFAULT_ENV_PATH,
 ) -> tuple[str, list[dict[str, str]]]:
     """Run one strictly-bounded mini-chat turn with read-only local tools on the loaded race."""
     clean_msg = _sanitize_user_text(user_message)
@@ -452,11 +467,18 @@ def chat_about_race(
     tools = _tool_declarations()
 
     # Keep only the most recent bounded history turns before appending this new exchange
-    trimmed_history = [
-        {"role": str(m.get("role", "user")), "content": _sanitize_user_text(str(m.get("content", "")))}
-        for m in (history or [])
-        if str(m.get("role", "")) in ("user", "assistant") and str(m.get("content", "")).strip()
-    ][-(MAX_CHAT_HISTORY_MESSAGES - 2) :]
+    trimmed_history = []
+    for m in history or []:
+        role = str(m.get("role", ""))
+        if role not in ("user", "assistant"):
+            continue
+        raw_content = str(m.get("content", ""))
+        clean_content = (
+            _sanitize_user_text(raw_content) if role == "user" else _sanitize_text(raw_content)
+        )
+        if clean_content:
+            trimmed_history.append({"role": role, "content": clean_content})
+    trimmed_history = trimmed_history[-(MAX_CHAT_HISTORY_MESSAGES - 2) :]
 
     steps_input: list[dict[str, Any]] = [
         {

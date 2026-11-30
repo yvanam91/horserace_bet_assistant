@@ -1,6 +1,7 @@
 """Pure-Python LLM race commentary & bounded mini-chat helpers (zero Streamlit)."""
 
 from core.llm.race_analyst import (
+    DEFAULT_ENV_PATH,
     DEFAULT_GEMINI_MODEL,
     MAX_CHAT_HISTORY_MESSAGES,
     MAX_TOOL_ROUNDS,
@@ -14,6 +15,7 @@ from core.llm.race_analyst import (
 )
 
 __all__ = [
+    "DEFAULT_ENV_PATH",
     "DEFAULT_GEMINI_MODEL",
     "MAX_CHAT_HISTORY_MESSAGES",
     "MAX_TOOL_ROUNDS",
