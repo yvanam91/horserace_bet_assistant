@@ -6,6 +6,7 @@ __pycache__/
 .worktrees/
 .ipynb_checkpoints/
 .DS_Store
+.env
 data/
 artifacts/
 *.parquet
