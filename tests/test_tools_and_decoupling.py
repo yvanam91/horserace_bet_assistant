@@ -886,3 +886,68 @@ def test_streamlit_app_is_strictly_thin_presentation_layer():
             assert not node.module.startswith(forbidden_prefixes), (
                 f"Streamlit app must stay thin and not import from {node.module}"
             )
+
+
+def test_simulate_ticket_estimated_win_payout_matches_single_odds_and_handles_zero_p_hit():
+    from core.schemas import RaceMeta, RaceReport, Recommendation, RunnerReport
+    from core.tools import simulate_ticket
+
+    probs = [0.24, 0.20, 0.16, 0.14, 0.12, 0.08, 0.06]
+    odds = [3.8, 4.5, 6.0, 7.0, 9.0, 14.0, 18.0]
+    report = RaceReport(
+        race_meta=RaceMeta(
+            race_id="2026-11-30_R1_C1",
+            date="2026-11-30",
+            reunion=1,
+            course=1,
+            hippodrome="VINCENNES",
+            discipline="ATTELE",
+            distance=2700,
+            nb_partants=7,
+            is_quinte=False,
+            is_pick5=False,
+            mode="PRE_DEPART",
+            timestamp_utc="2026-11-30T12:00:00Z",
+            readability_score=0.22,
+            entropy_norm=0.78,
+        ),
+        runners=[
+            RunnerReport(
+                num_pmu=i + 1,
+                nom=f"H{i + 1}",
+                driver_jockey="D",
+                entraineur="E",
+                p_fondamentale=p,
+                p_predepart=p,
+                p_marche=p,
+                cote_matin=o,
+                cote_live=o,
+                variation_cote=0.0,
+                edge=0.0,
+                ev_sg=p * o - 1.0,
+                p_place=min(0.9, p * 2.0),
+                p_top4=min(0.95, p * 3.0),
+            )
+            for i, (p, o) in enumerate(zip(probs, odds))
+        ],
+        bet_candidates=[],
+        recommendation=Recommendation(
+            bet_type="NO_BET",
+            selection_label="Aucun pari",
+            ticket_cost=0.0,
+            p_hit=0.0,
+            expected_roi=0.0,
+            summary="",
+        ),
+    )
+    sim = simulate_ticket(report, "E_SIMPLE_GAGNANT", bases=[1], n_draws=5000)
+    assert sim.eligible is True
+    assert sim.estimated_win_payout == pytest.approx(3.8, rel=1e-3)
+    assert sim.expected_payout == pytest.approx(sim.p_hit * 3.8, rel=1e-3)
+
+    # Ineligible bet on 7-runner field -> p_hit == 0.0 -> estimated_win_payout == 0.0 cleanly
+    sim_inelig = simulate_ticket(report, "E_COUPLE_PLACE", bases=[1, 2], n_draws=2000)
+    assert sim_inelig.eligible is False
+    assert sim_inelig.p_hit == 0.0
+    assert sim_inelig.estimated_win_payout == 0.0
+

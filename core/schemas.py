@@ -21,6 +21,8 @@ BetType = Literal[
 
 CandidateStatus = Literal["RECOMMENDED", "REJECTED", "DISABLED_ON_T2"]
 
+RecommendationTier = Literal["OPPORTUNITE", "TICKET_PLAISIR", "A_EVITER"]
+
 
 class RaceMeta(BaseModel):
     """Metadata and readability metrics for a single PMU race."""
@@ -90,6 +92,7 @@ class BetCandidate(BaseModel):
     ticket_cost: float
     p_hit: float
     p_hit_breakdown: dict[str, float] = Field(default_factory=dict)
+    estimated_win_payout: float = 0.0
     expected_payout: float
     expected_roi: float
     risk_adjusted_score: float
@@ -97,8 +100,25 @@ class BetCandidate(BaseModel):
     reason: str
 
 
+class SuggestedTicket(BaseModel):
+    """Structured ticket proposal for pleasure plays or mandatory Q+/SP5 event bets."""
+
+    bet_type: BetType
+    selection_label: str
+    bases: list[int] = Field(default_factory=list)
+    associes: list[int] = Field(default_factory=list)
+    flexi: float = 1.0
+    ticket_cost: float
+    p_hit: float
+    p_hit_breakdown: dict[str, float] = Field(default_factory=dict)
+    estimated_win_payout: float = 0.0
+    expected_payout: float = 0.0
+    expected_roi: float = 0.0
+    reason: str = ""
+
+
 class Recommendation(BaseModel):
-    """Single primary bet recommendation (or NO_BET) for a race."""
+    """Single primary bet recommendation (or NO_BET) plus tiered guidance and Q+/SP5 tickets."""
 
     bet_type: BetType
     selection_label: str
@@ -106,6 +126,10 @@ class Recommendation(BaseModel):
     p_hit: float
     expected_roi: float
     summary: str
+    tier: RecommendationTier = "A_EVITER"
+    estimated_win_payout: float = 0.0
+    pleasure_ticket: SuggestedTicket | None = None
+    event_tickets: list[SuggestedTicket] = Field(default_factory=list)
 
 
 class RaceReport(BaseModel):
@@ -145,6 +169,7 @@ class TicketSimulation(BaseModel):
     ticket_cost: float
     p_hit: float
     p_hit_breakdown: dict[str, float] = Field(default_factory=dict)
+    estimated_win_payout: float = 0.0
     expected_payout: float = 0.0
     expected_roi: float = 0.0
     eligible: bool = True

@@ -981,3 +981,120 @@ def test_payout_estimator_aligns_combo_size_and_ticket_tiers_with_longshot_assoc
     assert scored.expected_roi == pytest.approx(tool_sim.expected_roi, abs=1e-4)
 
 
+def test_three_tier_recommendation_opportunite_pleasure_and_a_eviter():
+    from core.betting.decision import ALL_BET_TYPES
+
+    # 1) OPPORTUNITE: clear value edge on runner 1 (p=0.45 at odds 4.0 -> +80% EV)
+    probs_opp = {1: 0.45, 2: 0.15, 3: 0.10, 4: 0.08, 5: 0.07, 6: 0.06, 7: 0.05, 8: 0.04}
+    odds_opp = {1: 4.0, 2: 5.0, 3: 8.0, 4: 10.0, 5: 12.0, 6: 15.0, 7: 18.0, 8: 25.0}
+    runners_opp = pd.DataFrame(
+        [
+            {"num_pmu": k, "p_active": probs_opp[k], "cote_active": odds_opp[k]}
+            for k in probs_opp
+        ]
+    )
+    sim_opp = RaceSimulator(probs_opp, stern_lambda=0.80, n_draws=4000, seed=11)
+    est = OnlinePayoutEstimator.default_fallback("ATTELE")
+    eng_opp = BetDecisionEngine(
+        "ATTELE",
+        est,
+        ev_margins={bt: 0.05 for bt in ALL_BET_TYPES},
+        min_p_hit={bt: 0.10 for bt in ALL_BET_TYPES},
+        disabled_bet_types={"E_QUINTE_PLUS", "SUPER_PICK_5"},
+    )
+    meta_opp = {"race_id": "R_OPP", "nb_partants": 8, "is_quinte": False, "is_pick5": False}
+    cands_opp, rec_opp = eng_opp.evaluate_race(meta_opp, runners_opp, sim_opp, budget_eur=10.0)
+    assert rec_opp.tier == "OPPORTUNITE"
+    assert rec_opp.bet_type != "NO_BET"
+    assert rec_opp.pleasure_ticket is None
+    assert rec_opp.estimated_win_payout > 0.0
+    assert any(c.status == "RECOMMENDED" and c.estimated_win_payout > 0.0 for c in cands_opp)
+
+    # 2) TICKET_PLAISIR: readable race (strong favorite -> readability >= 0.12),
+    # strict ROI blocked (all families disabled on T2 or high ev_margin),
+    # but a non-event bet satisfies guardrail & expected_roi >= -0.20.
+    probs_pl = {1: 0.42, 2: 0.24, 3: 0.12, 4: 0.07, 5: 0.05, 6: 0.04, 7: 0.03, 8: 0.03}
+    # Slightly below-fair odds (~12% takeout, so ROI ~ -12% >= -20%)
+    odds_pl = {k: max(1.3, round(0.88 / p, 2)) for k, p in probs_pl.items()}
+    runners_pl = pd.DataFrame(
+        [{"num_pmu": k, "p_active": probs_pl[k], "cote_active": odds_pl[k]} for k in probs_pl]
+    )
+    sim_pl = RaceSimulator(probs_pl, stern_lambda=0.80, n_draws=4000, seed=12)
+    eng_pl = BetDecisionEngine(
+        "ATTELE",
+        est,
+        ev_margins={bt: 0.50 for bt in ALL_BET_TYPES},
+        min_p_hit={bt: 0.10 for bt in ALL_BET_TYPES},
+        disabled_bet_types=set(ALL_BET_TYPES),
+    )
+    meta_pl = {"race_id": "R_PL", "nb_partants": 8, "is_quinte": False, "is_pick5": False}
+    _, rec_pl = eng_pl.evaluate_race(meta_pl, runners_pl, sim_pl, budget_eur=10.0)
+    assert rec_pl.tier == "TICKET_PLAISIR"
+    assert rec_pl.bet_type == "NO_BET"  # Strict backtest ROI isolation preserved!
+    assert rec_pl.pleasure_ticket is not None
+    pt = rec_pl.pleasure_ticket
+    assert pt.bet_type in {
+        "E_COUPLE_PLACE",
+        "E_DEUX_SUR_QUATRE",
+        "E_SIMPLE_PLACE",
+        "E_COUPLE_GAGNANT",
+        "E_SIMPLE_GAGNANT",
+    }
+    assert pt.ticket_cost <= 5.0 + 1e-6
+    assert pt.expected_roi >= -0.20
+    assert pt.p_hit > 0.0
+    assert pt.estimated_win_payout == pytest.approx(pt.expected_payout / pt.p_hit, rel=1e-3)
+
+    # 3) A_EVITER: completely flat unreadable race (readability_score == 0.0 < 0.12)
+    probs_flat = {i: 1.0 / 10.0 for i in range(1, 11)}
+    odds_flat = {i: 8.5 for i in range(1, 11)}
+    runners_flat = pd.DataFrame(
+        [{"num_pmu": k, "p_active": probs_flat[k], "cote_active": odds_flat[k]} for k in probs_flat]
+    )
+    sim_flat = RaceSimulator(probs_flat, stern_lambda=0.85, n_draws=3000, seed=13)
+    meta_flat = {"race_id": "R_FLAT", "nb_partants": 10, "is_quinte": False, "is_pick5": False}
+    _, rec_flat = eng_pl.evaluate_race(meta_flat, runners_flat, sim_flat, budget_eur=10.0)
+    assert rec_flat.tier == "A_EVITER"
+    assert rec_flat.bet_type == "NO_BET"
+    assert rec_flat.pleasure_ticket is None
+    assert rec_flat.event_tickets == []
+
+
+def test_event_tickets_always_populated_for_quinte_and_pick5_even_when_a_eviter_or_disabled():
+    from core.betting.decision import ALL_BET_TYPES
+
+    # 12-runner completely flat race -> readability 0.0 -> A_EVITER, all families disabled on T2
+    probs = {i: 1.0 / 12.0 for i in range(1, 13)}
+    odds = {i: 10.0 for i in range(1, 13)}
+    runners = pd.DataFrame(
+        [{"num_pmu": k, "p_active": probs[k], "cote_active": odds[k]} for k in probs]
+    )
+    sim = RaceSimulator(probs, stern_lambda=0.85, n_draws=3000, seed=19)
+    est = OnlinePayoutEstimator.default_fallback("ATTELE")
+    engine = BetDecisionEngine(
+        "ATTELE",
+        est,
+        disabled_bet_types=set(ALL_BET_TYPES),
+    )
+    meta = {
+        "race_id": "R_EVENT_FLAT",
+        "nb_partants": 12,
+        "is_quinte": True,
+        "is_pick5": True,
+    }
+    cands, rec = engine.evaluate_race(meta, runners, sim, budget_eur=10.0)
+    assert rec.tier == "A_EVITER"
+    assert rec.bet_type == "NO_BET"
+    assert {t.bet_type for t in rec.event_tickets} == {"E_QUINTE_PLUS", "SUPER_PICK_5"}
+    for t in rec.event_tickets:
+        assert 0.0 < t.ticket_cost <= 10.0 + 1e-6
+        assert len(t.bases) >= 1
+        assert t.p_hit > 0.0
+        assert t.estimated_win_payout > 0.0
+    # Existing DISABLED_ON_T2 trace contract remains intact
+    q_cand = next(c for c in cands if c.bet_type == "E_QUINTE_PLUS")
+    assert q_cand.status == "DISABLED_ON_T2"
+    assert q_cand.bases == []
+
+
+

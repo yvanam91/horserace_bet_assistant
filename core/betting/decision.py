@@ -26,7 +26,7 @@ from core.config import (
     SELECTIVITY_BOUNDS,
 )
 from core.models.simulator import RaceSimulator
-from core.schemas import BetCandidate, Recommendation
+from core.schemas import BetCandidate, Recommendation, SuggestedTicket
 
 ALL_BET_TYPES: tuple[str, ...] = (
     "E_SIMPLE_GAGNANT",
@@ -57,6 +57,16 @@ _CHAMP_REDUIT_5H_SHAPES: tuple[tuple[int, int], ...] = (
 
 _DEFAULT_EV_MARGIN: float = 0.05
 _VARIANCE_FLOOR: float = 1e-6
+_PLEASURE_MIN_READABILITY: float = 0.12
+_PLEASURE_MIN_ROI: float = -0.20
+_PLEASURE_BET_TYPES: tuple[str, ...] = (
+    "E_COUPLE_PLACE",
+    "E_DEUX_SUR_QUATRE",
+    "E_SIMPLE_PLACE",
+    "E_COUPLE_GAGNANT",
+    "E_SIMPLE_GAGNANT",
+)
+_EVENT_BET_TYPES: tuple[str, ...] = ("E_QUINTE_PLUS", "SUPER_PICK_5")
 
 
 def count_ticket_combos(bet_type: str, n_bases: int, n_associes: int) -> int:
@@ -317,35 +327,56 @@ class _EvaluatedTicket:
     ticket_cost: float
     p_hit: float
     p_hit_breakdown: dict[str, float]
+    estimated_win_payout: float
     expected_payout: float
     expected_roi: float
     variance_per_euro: float
     risk_adjusted_score: float
 
 
-def _format_selection_label(cand: BetCandidate) -> str:
-    bt = cand.bet_type
-    if bt in ("E_SIMPLE_GAGNANT", "E_SIMPLE_PLACE"):
-        nums = "-".join(str(x) for x in (cand.bases or cand.associes))
+def _compute_readability_from_probs(probs: list[float]) -> float:
+    n = len(probs)
+    if n <= 1:
+        return 1.0
+    arr = np.asarray(probs, dtype=np.float64)
+    total = float(np.sum(arr))
+    if not np.isfinite(total) or total <= 0.0:
+        return 0.0
+    p = np.clip(arr / total, 1e-12, 1.0)
+    h = float(-np.sum(p * np.log(p)))
+    h_norm = float(np.clip(h / math.log(float(n)), 0.0, 1.0))
+    return float(1.0 - h_norm)
+
+
+def _format_ticket_selection_label(
+    bet_type: str, bases: list[int], associes: list[int], flexi: float
+) -> str:
+    if bet_type in ("E_SIMPLE_GAGNANT", "E_SIMPLE_PLACE"):
+        nums = "-".join(str(x) for x in (bases or associes))
         return f"N°{nums}"
-    if bt in ("E_COUPLE_GAGNANT", "E_COUPLE_PLACE", "E_DEUX_SUR_QUATRE"):
-        if cand.associes:
-            b_str = "-".join(str(x) for x in cand.bases)
-            a_str = "-".join(str(x) for x in cand.associes)
+    if bet_type in ("E_COUPLE_GAGNANT", "E_COUPLE_PLACE", "E_DEUX_SUR_QUATRE"):
+        if associes:
+            b_str = "-".join(str(x) for x in bases)
+            a_str = "-".join(str(x) for x in associes)
             return f"Base {b_str} / Associés {a_str}"
-        nums = " - ".join(str(x) for x in cand.bases)
-        if len(cand.bases) > 2:
-            return f"{nums} (Combiné {len(cand.bases)} ch.)"
+        nums = " - ".join(str(x) for x in bases)
+        if len(bases) > 2:
+            return f"{nums} (Combiné {len(bases)} ch.)"
         return nums
-    # 5-horse bet
-    flexi_pct = int(round(cand.flexi * 100))
+    flexi_pct = int(round(flexi * 100))
     flexi_str = f"Flexi {flexi_pct}%" if flexi_pct < 100 else "Mise pleine"
-    if cand.associes:
-        b_str = "-".join(str(x) for x in cand.bases)
-        a_str = "-".join(str(x) for x in cand.associes)
+    if associes:
+        b_str = "-".join(str(x) for x in bases)
+        a_str = "-".join(str(x) for x in associes)
         return f"Bases {b_str} / Associés {a_str} ({flexi_str})"
-    nums = "-".join(str(x) for x in cand.bases)
+    nums = "-".join(str(x) for x in bases)
     return f"{nums} ({flexi_str})"
+
+
+def _format_selection_label(cand: BetCandidate) -> str:
+    return _format_ticket_selection_label(
+        cand.bet_type, cand.bases, cand.associes, cand.flexi
+    )
 
 
 def _extract_runner_maps(
@@ -494,6 +525,9 @@ class BetDecisionEngine:
         p_hit = float(probs["any_hit"])
         scale = n_units * flexi
         expected_payout = scale * mean_ret_base
+        estimated_win_payout = (
+            round(float(expected_payout) / p_hit, 4) if p_hit > 0.0 else 0.0
+        )
         variance_per_eur = (
             max(((scale / ticket_cost) ** 2) * var_ret_base, 0.0)
             if ticket_cost > 0.0
@@ -511,6 +545,7 @@ class BetDecisionEngine:
             ticket_cost=round(float(ticket_cost), 4),
             p_hit=p_hit,
             p_hit_breakdown={k: float(v) for k, v in probs.items()},
+            estimated_win_payout=float(estimated_win_payout),
             expected_payout=float(expected_payout),
             expected_roi=float(expected_roi),
             variance_per_euro=float(variance_per_eur),
@@ -726,6 +761,144 @@ class BetDecisionEngine:
             )
         return best, False, reason
 
+    @staticmethod
+    def _to_suggested_ticket(ticket: _EvaluatedTicket, reason: str) -> SuggestedTicket:
+        return SuggestedTicket(
+            bet_type=ticket.bet_type,  # type: ignore[arg-type]
+            selection_label=_format_ticket_selection_label(
+                ticket.bet_type, ticket.bases, ticket.associes, ticket.flexi
+            ),
+            bases=list(ticket.bases),
+            associes=list(ticket.associes),
+            flexi=float(ticket.flexi),
+            ticket_cost=round(float(ticket.ticket_cost), 4),
+            p_hit=float(ticket.p_hit),
+            p_hit_breakdown={k: float(v) for k, v in ticket.p_hit_breakdown.items()},
+            estimated_win_payout=float(ticket.estimated_win_payout),
+            expected_payout=float(ticket.expected_payout),
+            expected_roi=float(ticket.expected_roi),
+            reason=reason,
+        )
+
+    def _select_best_event_tickets(
+        self,
+        nb_partants: int,
+        is_quinte: bool,
+        is_pick5: bool,
+        p_map: dict[int, float],
+        odds_map: dict[int, float],
+        pos_probs: dict[int, dict[str, float]],
+        simulator: RaceSimulator,
+        budget_eur: float,
+        strict_winner: BetCandidate | None = None,
+    ) -> list[SuggestedTicket]:
+        """Always build the best structured Q+ / SP5 ticket on eligible event races."""
+        event_tickets: list[SuggestedTicket] = []
+        if len(odds_map) < 5:
+            return event_tickets
+
+        for bt in _EVENT_BET_TYPES:
+            eligible, _ = self._check_eligibility(
+                bt, nb_partants, is_quinte, is_pick5, float(budget_eur)
+            )
+            if not eligible:
+                continue
+
+            if strict_winner is not None and strict_winner.bet_type == bt:
+                event_tickets.append(
+                    SuggestedTicket(
+                        bet_type=strict_winner.bet_type,
+                        selection_label=_format_selection_label(strict_winner),
+                        bases=list(strict_winner.bases),
+                        associes=list(strict_winner.associes),
+                        flexi=float(strict_winner.flexi),
+                        ticket_cost=float(strict_winner.ticket_cost),
+                        p_hit=float(strict_winner.p_hit),
+                        p_hit_breakdown=dict(strict_winner.p_hit_breakdown),
+                        estimated_win_payout=float(strict_winner.estimated_win_payout),
+                        expected_payout=float(strict_winner.expected_payout),
+                        expected_roi=float(strict_winner.expected_roi),
+                        reason="Ticket événement validé en Opportunité ROIste.",
+                    )
+                )
+                continue
+
+            tickets = self._enumerate_family_tickets(
+                bt, p_map, odds_map, pos_probs, simulator, nb_partants, float(budget_eur)
+            )
+            if not tickets:
+                continue
+
+            guardrail = float(HIT_RATE_GUARDRAILS[bt])
+            guard_ok = [t for t in tickets if t.p_hit >= guardrail]
+            if guard_ok:
+                best = max(guard_ok, key=lambda t: (t.expected_roi, t.p_hit))
+                reason = (
+                    f"Meilleure structure dans le budget {budget_eur:.0f} € "
+                    f"(proba {best.p_hit * 100:.1f} % >= {guardrail * 100:.0f} %)."
+                )
+            else:
+                best = max(tickets, key=lambda t: (t.p_hit, t.expected_roi))
+                reason = (
+                    f"Meilleure couverture dans le budget {budget_eur:.0f} € "
+                    f"(course ouverte, proba {best.p_hit * 100:.1f} %)."
+                )
+            event_tickets.append(self._to_suggested_ticket(best, reason))
+
+        return event_tickets
+
+    def _select_pleasure_ticket(
+        self,
+        readability_score: float,
+        nb_partants: int,
+        is_quinte: bool,
+        is_pick5: bool,
+        p_map: dict[int, float],
+        odds_map: dict[int, float],
+        pos_probs: dict[int, dict[str, float]],
+        simulator: RaceSimulator,
+        budget_eur: float,
+    ) -> SuggestedTicket | None:
+        """Select a reduced-stake readable 'Ticket plaisir' when strict ROI says NO_BET."""
+        if readability_score < _PLEASURE_MIN_READABILITY or budget_eur <= 0.0:
+            return None
+
+        base_pleasure_budget = min(float(budget_eur), max(1.0, float(round(0.5 * budget_eur))))
+        qualifying: list[_EvaluatedTicket] = []
+
+        for bt in _PLEASURE_BET_TYPES:
+            eff_budget = min(float(budget_eur), max(base_pleasure_budget, float(BASE_STAKES[bt])))
+            eligible, _ = self._check_eligibility(
+                bt, nb_partants, is_quinte, is_pick5, eff_budget
+            )
+            if not eligible:
+                continue
+            min_needed = 1 if bt in ("E_SIMPLE_GAGNANT", "E_SIMPLE_PLACE") else 2
+            if len(odds_map) < min_needed:
+                continue
+
+            tickets = self._enumerate_family_tickets(
+                bt, p_map, odds_map, pos_probs, simulator, nb_partants, eff_budget
+            )
+            guardrail = float(HIT_RATE_GUARDRAILS[bt])
+            for t in tickets:
+                if t.p_hit >= guardrail and t.expected_roi >= _PLEASURE_MIN_ROI:
+                    qualifying.append(t)
+
+        if not qualifying:
+            return None
+
+        best = max(
+            qualifying,
+            key=lambda t: (t.expected_roi + 0.25 * t.p_hit, t.expected_roi, t.p_hit),
+        )
+        reason = (
+            f"Course lisible (indice {readability_score * 100:.0f} %) — "
+            f"meilleur compromis proba/rapport ({best.p_hit * 100:.1f} %, "
+            f"ROI attendu {best.expected_roi * 100:+.1f} %, mise réduite conseillée)."
+        )
+        return self._to_suggested_ticket(best, reason)
+
     def evaluate_race(
         self,
         race_meta: dict[str, Any],
@@ -733,7 +906,7 @@ class BetDecisionEngine:
         simulator: RaceSimulator,
         budget_eur: float = DEFAULT_BUDGET_EUR,
     ) -> tuple[list[BetCandidate], Recommendation]:
-        """Evaluate all 7 online PMU bet families and return full trace + single recommendation."""
+        """Evaluate all 7 online PMU bet families and return full trace + tiered recommendation."""
         nb_partants = int(
             race_meta.get("nb_partants")
             or race_meta.get("nb_partants_effectifs")
@@ -741,6 +914,14 @@ class BetDecisionEngine:
         )
         is_quinte = bool(race_meta.get("is_quinte", False))
         is_pick5 = bool(race_meta.get("is_pick5", False))
+
+        raw_readability = race_meta.get("readability_score")
+        if raw_readability is not None and np.isfinite(raw_readability):
+            readability_score = float(raw_readability)
+        else:
+            readability_score = _compute_readability_from_probs(
+                list(simulator.win_probs.values())
+            )
 
         p_map, odds_map = _extract_runner_maps(runners_df, simulator)
         pos_probs = simulator.runner_position_probs() if simulator.n_runners > 0 else {}
@@ -762,6 +943,7 @@ class BetDecisionEngine:
                         ticket_cost=0.0,
                         p_hit=0.0,
                         p_hit_breakdown={},
+                        estimated_win_payout=0.0,
                         expected_payout=0.0,
                         expected_roi=0.0,
                         risk_adjusted_score=0.0,
@@ -781,6 +963,7 @@ class BetDecisionEngine:
                         ticket_cost=0.0,
                         p_hit=0.0,
                         p_hit_breakdown={},
+                        estimated_win_payout=0.0,
                         expected_payout=0.0,
                         expected_roi=0.0,
                         risk_adjusted_score=0.0,
@@ -803,6 +986,7 @@ class BetDecisionEngine:
                         ticket_cost=0.0,
                         p_hit=0.0,
                         p_hit_breakdown={},
+                        estimated_win_payout=0.0,
                         expected_payout=0.0,
                         expected_roi=0.0,
                         risk_adjusted_score=0.0,
@@ -825,6 +1009,7 @@ class BetDecisionEngine:
                         ticket_cost=0.0,
                         p_hit=0.0,
                         p_hit_breakdown={},
+                        estimated_win_payout=0.0,
                         expected_payout=0.0,
                         expected_roi=0.0,
                         risk_adjusted_score=0.0,
@@ -848,6 +1033,7 @@ class BetDecisionEngine:
                     ticket_cost=best.ticket_cost,
                     p_hit=best.p_hit,
                     p_hit_breakdown=best.p_hit_breakdown,
+                    estimated_win_payout=best.estimated_win_payout,
                     expected_payout=best.expected_payout,
                     expected_roi=best.expected_roi,
                     risk_adjusted_score=best.risk_adjusted_score,
@@ -859,14 +1045,61 @@ class BetDecisionEngine:
                 qualifying_indices.append(idx)
 
         if not qualifying_indices:
-            rec = Recommendation(
-                bet_type="NO_BET",
-                selection_label="Aucun pari",
-                ticket_cost=0.0,
-                p_hit=0.0,
-                expected_roi=0.0,
-                summary="Aucun pari ne franchit le seuil de rentabilité attendue et les garde-fous.",
+            event_tickets = self._select_best_event_tickets(
+                nb_partants,
+                is_quinte,
+                is_pick5,
+                p_map,
+                odds_map,
+                pos_probs,
+                simulator,
+                float(budget_eur),
+                strict_winner=None,
             )
+            pleasure_ticket = self._select_pleasure_ticket(
+                readability_score,
+                nb_partants,
+                is_quinte,
+                is_pick5,
+                p_map,
+                odds_map,
+                pos_probs,
+                simulator,
+                float(budget_eur),
+            )
+            if pleasure_ticket is not None:
+                rec = Recommendation(
+                    bet_type="NO_BET",
+                    selection_label="Aucun pari ROIste strict",
+                    ticket_cost=0.0,
+                    p_hit=0.0,
+                    expected_roi=0.0,
+                    summary=(
+                        f"Pas d'opportunité ROIste stricte, mais course lisible : "
+                        f"ticket plaisir suggéré en {pleasure_ticket.bet_type} "
+                        f"({pleasure_ticket.selection_label}, {pleasure_ticket.ticket_cost:.2f} €)."
+                    ),
+                    tier="TICKET_PLAISIR",
+                    estimated_win_payout=0.0,
+                    pleasure_ticket=pleasure_ticket,
+                    event_tickets=event_tickets,
+                )
+            else:
+                rec = Recommendation(
+                    bet_type="NO_BET",
+                    selection_label="Aucun pari",
+                    ticket_cost=0.0,
+                    p_hit=0.0,
+                    expected_roi=0.0,
+                    summary=(
+                        "Course à éviter : aucun pari ne franchit les seuils de rentabilité "
+                        "ni les critères de lisibilité."
+                    ),
+                    tier="A_EVITER",
+                    estimated_win_payout=0.0,
+                    pleasure_ticket=None,
+                    event_tickets=event_tickets,
+                )
             return candidates, rec
 
         # Single-bet arbitration by fractional-Kelly risk-adjusted utility
@@ -895,6 +1128,17 @@ class BetDecisionEngine:
                 }
             )
 
+        event_tickets = self._select_best_event_tickets(
+            nb_partants,
+            is_quinte,
+            is_pick5,
+            p_map,
+            odds_map,
+            pos_probs,
+            simulator,
+            float(budget_eur),
+            strict_winner=winner,
+        )
         sel_label = _format_selection_label(winner)
         rec = Recommendation(
             bet_type=winner.bet_type,
@@ -906,6 +1150,10 @@ class BetDecisionEngine:
                 f"{winner.bet_type} ({sel_label}) — mise {winner.ticket_cost:.2f} €, "
                 f"p_hit {winner.p_hit * 100:.1f} %, ROI attendu {winner.expected_roi * 100:+.1f} %."
             ),
+            tier="OPPORTUNITE",
+            estimated_win_payout=float(winner.estimated_win_payout),
+            pleasure_ticket=None,
+            event_tickets=event_tickets,
         )
         return candidates, rec
 

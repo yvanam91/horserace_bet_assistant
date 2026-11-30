@@ -586,6 +586,7 @@ def analyze_race(
     nb_partants = len(scored_df)
     is_quinte = bool(race_meta.get("is_quinte", False))
     is_pick5 = bool(race_meta.get("is_pick5", False))
+    entropy_norm, readability_score = _compute_entropy_readability(list(win_probs.values()))
 
     eval_meta = {
         "race_id": str(race_meta["race_id"]),
@@ -594,12 +595,11 @@ def analyze_race(
         "is_quinte": is_quinte,
         "is_pick5": is_pick5,
         "mode": mode_norm,
+        "readability_score": readability_score,
     }
     candidates, recommendation = decision_engine.evaluate_race(
         eval_meta, eval_df, sim, budget_eur=float(budget_eur)
     )
-
-    entropy_norm, readability_score = _compute_entropy_readability(list(win_probs.values()))
 
     runners_out: list[RunnerReport] = []
     for row in scored_df.to_dict(orient="records"):
@@ -929,6 +929,9 @@ def simulate_ticket(
     )
     p_hit = float(probs["any_hit"])
     expected_payout = flexi_val * mean_ret_base
+    estimated_win_payout = (
+        round(float(expected_payout) / p_hit, 4) if p_hit > 0.0 else 0.0
+    )
 
     expected_roi = (
         (expected_payout - ticket_cost) / ticket_cost if ticket_cost > 0.0 else 0.0
@@ -950,6 +953,7 @@ def simulate_ticket(
         ticket_cost=ticket_cost,
         p_hit=p_hit,
         p_hit_breakdown={k: float(v) for k, v in probs.items()},
+        estimated_win_payout=float(estimated_win_payout),
         expected_payout=round(float(expected_payout), 4),
         expected_roi=float(expected_roi),
         eligible=True,
