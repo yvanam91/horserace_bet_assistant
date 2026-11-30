@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import itertools
+import math
+from collections.abc import Callable, Sequence
 
 import numpy as np
 import pandas as pd
@@ -27,8 +29,9 @@ _SUPPORTED_BET_TYPES: frozenset[str] = frozenset(
 )
 
 _DEFAULT_STERN_LAMBDA: float = 0.85
-_STERN_LAMBDA_BOUNDS: tuple[float, float] = (0.7, 1.0)
+_STERN_LAMBDA_BOUNDS: tuple[float, float] = (0.5, 1.0)
 _PROB_CLIP_MIN: float = 1e-6
+_MAX_EXACT_RETURN_COMBOS: int = 66
 
 
 def _build_pascal_table(max_n: int, max_k: int = 5) -> np.ndarray:
@@ -104,7 +107,7 @@ def _exact_stern_place_probs(
 def fit_stern_lambda(
     df_t2: pd.DataFrame, prob_col: str = "p_fondamentale"
 ) -> float:
-    """Fit Stern attenuation exponent ``lambda`` in ``[0.7, 1.0]`` on T2 races.
+    """Fit Stern attenuation exponent ``lambda`` in ``[0.5, 1.0]`` on T2 races.
 
     Minimizes runner-level binary place log-loss (Top-2 if <= 7 starters,
     Top-3 if >= 8 starters) using exact analytical Stern-Plackett-Luce
@@ -579,3 +582,276 @@ class RaceSimulator:
 
         counts = self._eval_non_quinte_counts(canonical, base_idx, assoc_idx)
         return {"hit": float(np.mean(counts))}
+
+    def evaluate_ticket_returns(
+        self,
+        bet_type: str,
+        bases: Sequence[int],
+        associes: Sequence[int] | None,
+        combo_payout_fn: Callable[[tuple[int, ...], str], float],
+    ) -> tuple[float, float, dict[str, float]]:
+        """Compute exact combo-weighted expected return, variance (per 1 full base stake), and ticket probs.
+
+        Eliminates covariance bias on combiné / champ réduit tickets by evaluating
+        each constituent base combination against its exact Monte-Carlo draw-level
+        hit indicator rather than multiplying aggregate winning counts by an
+        unweighted average payout.
+        """
+        canonical, base_idx, assoc_idx = self._normalize_ticket(
+            bet_type, bases, associes
+        )
+        n = self.n_runners
+        n_draws = self.n_draws
+
+        if canonical in ("E_SIMPLE_GAGNANT", "E_SIMPLE_PLACE"):
+            pool = base_idx + assoc_idx
+            if not pool:
+                raise ValueError(f"{canonical} requires at least 1 runner")
+            cutoff = 1 if canonical == "E_SIMPLE_GAGNANT" else (2 if n <= 7 else 3)
+            eff_cutoff = min(cutoff, self._top_k)
+            top_slice = self._draws[:, :eff_cutoff]
+
+            draw_returns = np.zeros(n_draws, dtype=np.float64)
+            hits_any = np.zeros(n_draws, dtype=bool)
+            for idx in pool:
+                h = np.any(top_slice == idx, axis=1)
+                hits_any |= h
+                if np.any(h):
+                    pay = float(combo_payout_fn((self.runner_ids[idx],), "WIN"))
+                    draw_returns += h.astype(np.float64) * pay
+            p_hit = float(np.mean(hits_any))
+            return (
+                float(np.mean(draw_returns)),
+                float(np.var(draw_returns)),
+                {"hit": p_hit, "any_hit": p_hit},
+            )
+
+        if canonical in ("E_COUPLE_GAGNANT", "E_COUPLE_PLACE", "E_DEUX_SUR_QUATRE"):
+            nb = len(base_idx)
+            na = len(assoc_idx)
+            if na == 0 and nb >= 2:
+                pairs_idx = list(itertools.combinations(base_idx, 2))
+            elif nb == 0 and na >= 2:
+                pairs_idx = list(itertools.combinations(assoc_idx, 2))
+            elif nb == 1 and na >= 1:
+                pairs_idx = [(base_idx[0], a) for a in assoc_idx]
+            else:
+                raise ValueError(
+                    f"Invalid 2-horse ticket configuration for {canonical}: "
+                    f"{nb} base(s) and {na} associe(s)"
+                )
+
+            if canonical == "E_COUPLE_GAGNANT":
+                min_runners, cutoff = 2, 2
+            elif canonical == "E_COUPLE_PLACE":
+                min_runners, cutoff = 8, 3
+            else:
+                min_runners, cutoff = 10, 4
+
+            if n < min_runners:
+                return 0.0, 0.0, {"hit": 0.0, "any_hit": 0.0}
+
+            if len(pairs_idx) <= _MAX_EXACT_RETURN_COMBOS:
+                top_m = self._draws[:, :cutoff]
+                unique_idx = {x for pair in pairs_idx for x in pair}
+                present = {u: np.any(top_m == u, axis=1) for u in unique_idx}
+
+                draw_returns = np.zeros(n_draws, dtype=np.float64)
+                hits_any = np.zeros(n_draws, dtype=bool)
+                for a, b in pairs_idx:
+                    h = present[a] & present[b]
+                    hits_any |= h
+                    if np.any(h):
+                        pay = float(
+                            combo_payout_fn(
+                                (self.runner_ids[a], self.runner_ids[b]), "WIN"
+                            )
+                        )
+                        draw_returns += h.astype(np.float64) * pay
+                p_hit = float(np.mean(hits_any))
+                return (
+                    float(np.mean(draw_returns)),
+                    float(np.var(draw_returns)),
+                    {"hit": p_hit, "any_hit": p_hit},
+                )
+
+            counts = self._eval_non_quinte_counts(canonical, base_idx, assoc_idx)
+            all_ids = tuple(self.runner_ids[x] for x in (base_idx + assoc_idx))
+            avg_pay = float(combo_payout_fn(all_ids, "WIN"))
+            draw_returns = counts.astype(np.float64) * avg_pay
+            p_hit = float(np.mean(counts > 0))
+            return (
+                float(np.mean(draw_returns)),
+                float(np.var(draw_returns)),
+                {"hit": p_hit, "any_hit": p_hit},
+            )
+
+        if canonical == "SUPER_PICK_5":
+            eff_bases, eff_assoc = self._normalize_5horse_structure(base_idx, assoc_idx)
+            if n < 10:
+                return 0.0, 0.0, {"hit": 0.0, "any_hit": 0.0}
+
+            r = 5 - len(eff_bases)
+            n_combos = math.comb(len(eff_assoc), r)
+            if n_combos <= _MAX_EXACT_RETURN_COMBOS:
+                draws5 = self._draws[:, :5]
+                unique_idx = set(eff_bases) | set(eff_assoc)
+                present5 = {u: np.any(draws5 == u, axis=1) for u in unique_idx}
+
+                base_mask = np.ones(n_draws, dtype=bool)
+                for b in eff_bases:
+                    base_mask &= present5[b]
+
+                draw_returns = np.zeros(n_draws, dtype=np.float64)
+                hits_any = np.zeros(n_draws, dtype=bool)
+                for tail in itertools.combinations(eff_assoc, r):
+                    h = base_mask.copy()
+                    for a in tail:
+                        h &= present5[a]
+                    hits_any |= h
+                    if np.any(h):
+                        combo_ids = tuple(
+                            self.runner_ids[x] for x in (*eff_bases, *tail)
+                        )
+                        pay = float(combo_payout_fn(combo_ids, "WIN"))
+                        draw_returns += h.astype(np.float64) * pay
+                p_hit = float(np.mean(hits_any))
+                return (
+                    float(np.mean(draw_returns)),
+                    float(np.var(draw_returns)),
+                    {"hit": p_hit, "any_hit": p_hit},
+                )
+
+            counts = self._eval_non_quinte_counts(canonical, base_idx, assoc_idx)
+            all_ids = tuple(self.runner_ids[x] for x in (eff_bases + eff_assoc))
+            avg_pay = float(combo_payout_fn(all_ids, "WIN"))
+            draw_returns = counts.astype(np.float64) * avg_pay
+            p_hit = float(np.mean(counts > 0))
+            return (
+                float(np.mean(draw_returns)),
+                float(np.var(draw_returns)),
+                {"hit": p_hit, "any_hit": p_hit},
+            )
+
+        if canonical == "E_QUINTE_PLUS":
+            eff_bases, eff_assoc = self._normalize_5horse_structure(base_idx, assoc_idx)
+            if n < 10:
+                return (
+                    0.0,
+                    0.0,
+                    {
+                        "ordre": 0.0,
+                        "desordre": 0.0,
+                        "bonus_4sur5": 0.0,
+                        "bonus_3": 0.0,
+                        "any_hit": 0.0,
+                    },
+                )
+
+            r = 5 - len(eff_bases)
+            n_combos = math.comb(len(eff_assoc), r)
+            if n_combos <= _MAX_EXACT_RETURN_COMBOS:
+                draws5 = self._draws[:, :5]
+                draws3 = self._draws[:, :3]
+                unique_idx = set(eff_bases) | set(eff_assoc)
+                present5 = {u: np.any(draws5 == u, axis=1) for u in unique_idx}
+                present3 = {u: np.any(draws3 == u, axis=1) for u in unique_idx}
+
+                draw_returns = np.zeros(n_draws, dtype=np.float64)
+                any_ord = np.zeros(n_draws, dtype=bool)
+                any_des = np.zeros(n_draws, dtype=bool)
+                any_b4 = np.zeros(n_draws, dtype=bool)
+                any_b3 = np.zeros(n_draws, dtype=bool)
+
+                for tail in itertools.combinations(eff_assoc, r):
+                    combo = (*eff_bases, *tail)
+                    combo_ids = tuple(self.runner_ids[x] for x in combo)
+
+                    c5 = (
+                        present5[combo[0]].astype(np.int8)
+                        + present5[combo[1]]
+                        + present5[combo[2]]
+                        + present5[combo[3]]
+                        + present5[combo[4]]
+                    )
+                    c3 = (
+                        present3[combo[0]].astype(np.int8)
+                        + present3[combo[1]]
+                        + present3[combo[2]]
+                        + present3[combo[3]]
+                        + present3[combo[4]]
+                    )
+                    is_ord = (
+                        (draws5[:, 0] == combo[0])
+                        & (draws5[:, 1] == combo[1])
+                        & (draws5[:, 2] == combo[2])
+                        & (draws5[:, 3] == combo[3])
+                        & (draws5[:, 4] == combo[4])
+                    )
+                    is_des = (c5 == 5) & (~is_ord)
+                    is_b4 = c5 == 4
+                    is_b3 = (c3 == 3) & (c5 == 3)
+
+                    any_ord |= is_ord
+                    any_des |= is_des
+                    any_b4 |= is_b4
+                    any_b3 |= is_b3
+
+                    if np.any(is_ord):
+                        draw_returns += is_ord.astype(np.float64) * float(
+                            combo_payout_fn(combo_ids, "ORDRE")
+                        )
+                    if np.any(is_des):
+                        draw_returns += is_des.astype(np.float64) * float(
+                            combo_payout_fn(combo_ids, "DESORDRE")
+                        )
+                    if np.any(is_b4):
+                        draw_returns += is_b4.astype(np.float64) * float(
+                            combo_payout_fn(combo_ids, "BONUS_4SUR5")
+                        )
+                    if np.any(is_b3):
+                        draw_returns += is_b3.astype(np.float64) * float(
+                            combo_payout_fn(combo_ids, "BONUS_3")
+                        )
+
+                h_ord = any_ord
+                h_des = (~h_ord) & any_des
+                h_b4 = (~h_ord) & (~h_des) & any_b4
+                h_b3 = (~h_ord) & (~h_des) & (~h_b4) & any_b3
+                h_any = h_ord | h_des | h_b4 | h_b3
+                probs = {
+                    "ordre": float(np.mean(h_ord)),
+                    "desordre": float(np.mean(h_des)),
+                    "bonus_4sur5": float(np.mean(h_b4)),
+                    "bonus_3": float(np.mean(h_b3)),
+                    "any_hit": float(np.mean(h_any)),
+                }
+                return (
+                    float(np.mean(draw_returns)),
+                    float(np.var(draw_returns)),
+                    probs,
+                )
+
+            n_ord, n_des, n_b4, n_b3 = self._eval_quinte_counts(base_idx, assoc_idx)
+            all_ids = tuple(self.runner_ids[x] for x in (eff_bases + eff_assoc))
+            draw_returns = (
+                n_ord.astype(np.float64) * float(combo_payout_fn(all_ids, "ORDRE"))
+                + n_des.astype(np.float64) * float(combo_payout_fn(all_ids, "DESORDRE"))
+                + n_b4.astype(np.float64) * float(combo_payout_fn(all_ids, "BONUS_4SUR5"))
+                + n_b3.astype(np.float64) * float(combo_payout_fn(all_ids, "BONUS_3"))
+            )
+            h_ord = n_ord > 0
+            h_des = (~h_ord) & (n_des > 0)
+            h_b4 = (~h_ord) & (~h_des) & (n_b4 > 0)
+            h_b3 = (~h_ord) & (~h_des) & (~h_b4) & (n_b3 > 0)
+            h_any = h_ord | h_des | h_b4 | h_b3
+            probs = {
+                "ordre": float(np.mean(h_ord)),
+                "desordre": float(np.mean(h_des)),
+                "bonus_4sur5": float(np.mean(h_b4)),
+                "bonus_3": float(np.mean(h_b3)),
+                "any_hit": float(np.mean(h_any)),
+            }
+            return float(np.mean(draw_returns)), float(np.var(draw_returns)), probs
+
+        raise ValueError(f"Unsupported bet_type: {bet_type!r}")

@@ -641,8 +641,11 @@ def run_train_and_backtest(
         df_t2_prep = stage2.predict_probabilities(df_t2_disc, mode="PREPARATION")
         df_t2_pre = stage2.predict_probabilities(df_t2_disc, mode="PRE_DEPART")
 
-        # Stern attenuation exponent on T2
+        # Stern attenuation exponents on T2 (separate for PREPARATION and PRE_DEPART)
         stern_lambda = float(fit_stern_lambda(df_t2_prep, prob_col="p_fondamentale"))
+        stern_lambda_predepart = float(
+            fit_stern_lambda(df_t2_pre, prob_col="p_predepart")
+        )
 
         # Empirical payout estimator on T2
         payout_est = OnlinePayoutEstimator(discipline=disc).fit(
@@ -654,7 +657,11 @@ def run_train_and_backtest(
             races_t2_disc, df_t2_prep, stern_lambda, mode="PREPARATION", n_draws=n_draws
         )
         t2_pre_records = _build_calibration_records(
-            races_t2_disc, df_t2_pre, stern_lambda, mode="PRE_DEPART", n_draws=n_draws
+            races_t2_disc,
+            df_t2_pre,
+            stern_lambda_predepart,
+            mode="PRE_DEPART",
+            n_draws=n_draws,
         )
 
         decision_prep = BetDecisionEngine(disc, payout_est).calibrate_on_t2(
@@ -671,7 +678,11 @@ def run_train_and_backtest(
         stage2.save(disc_dir / "stage2.json")
         _write_json_atomic(
             disc_dir / "stern_lambda.json",
-            {"discipline": disc, "stern_lambda": stern_lambda},
+            {
+                "discipline": disc,
+                "stern_lambda": stern_lambda,
+                "stern_lambda_predepart": stern_lambda_predepart,
+            },
         )
         decision_prep.save(disc_dir / "decision_engine.json")
         decision_pre.save(disc_dir / "decision_engine_predepart.json")
@@ -682,6 +693,7 @@ def run_train_and_backtest(
                 "feature_cols": list(feat_cols),
                 "feature_groups": dict(feat_groups),
                 "stern_lambda": stern_lambda,
+                "stern_lambda_predepart": stern_lambda_predepart,
                 "t1_range": [t1_start, t1_end],
                 "t2_range": [t2_start, t2_end],
                 "t3_range": [t3_start, t3_end],
@@ -717,7 +729,7 @@ def run_train_and_backtest(
             t3_reports_pre = _build_blind_race_reports(
                 races_t3_disc,
                 df_t3_pre,
-                stern_lambda=stern_lambda,
+                stern_lambda=stern_lambda_predepart,
                 decision_engine=decision_pre,
                 mode="PRE_DEPART",
                 budget_eur=budget_eur,
@@ -738,7 +750,7 @@ def run_train_and_backtest(
                 df_t3_disc,
                 payouts_t3_disc,
                 stage2=stage2,
-                stern_lambda=stern_lambda,
+                stern_lambda=stern_lambda_predepart,
                 decision_engine_pre=decision_pre,
                 budget_eur=budget_eur,
                 n_draws=n_draws,
@@ -757,6 +769,7 @@ def run_train_and_backtest(
                 "PRE_DEPART": decision_pre.t2_calibration_summary,
             },
             "stern_lambda": stern_lambda,
+            "stern_lambda_predepart": stern_lambda_predepart,
             "stage2_t2_metrics": stage2.t2_metrics,
         }
 

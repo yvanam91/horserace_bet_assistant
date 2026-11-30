@@ -325,15 +325,15 @@ def test_fit_stern_lambda_recovers_true_attenuation():
                 )
         return pd.DataFrame(rows)
 
-    df_low = _simulate_t2(true_lambda=0.72, n_races=400, seed=10)
+    df_low = _simulate_t2(true_lambda=0.60, n_races=400, seed=10)
     df_high = _simulate_t2(true_lambda=0.98, n_races=400, seed=20)
 
     lam_low = fit_stern_lambda(df_low, prob_col="p_fondamentale")
     lam_high = fit_stern_lambda(df_high, prob_col="p_fondamentale")
 
-    assert 0.7 <= lam_low <= 1.0
-    assert 0.7 <= lam_high <= 1.0
-    assert lam_low < lam_high - 0.08
+    assert 0.5 <= lam_low <= 0.72
+    assert 0.85 <= lam_high <= 1.0
+    assert lam_low < lam_high - 0.15
 
     # Empty / invalid DataFrame returns sensible default 0.85
     empty_df = pd.DataFrame(columns=["race_id", "num_pmu", "p_fondamentale", "ordre_arrivee"])
@@ -421,4 +421,60 @@ def test_pair_bets_match_brute_force_enumeration(bet_type, cutoff, bases, associ
     assert np.isclose(got_p["hit"], ref_hit, atol=1e-12)
     assert np.isclose(got_p["any_hit"], ref_hit, atol=1e-12)
     assert np.isclose(got_e["hit"], ref_exp, atol=1e-12)
+
+
+def test_evaluate_ticket_returns_eliminates_covariance_bias_and_matches_exact_draws():
+    # Favorite (1), medium (2), longshot (10) in a 10-runner field
+    probs = {1: 0.35, 2: 0.22, 3: 0.12, 4: 0.08, 5: 0.06, 6: 0.05, 7: 0.04, 8: 0.03, 9: 0.03, 10: 0.02}
+    sim = RaceSimulator(probs, stern_lambda=0.75, n_draws=10_000, seed=31)
+
+    pair_payouts = {
+        (1, 2): 3.0,
+        (1, 10): 14.0,
+        (2, 10): 35.0,
+    }
+
+    def payout_fn(combo_ids: tuple[int, ...], _rank_label: str) -> float:
+        return pair_payouts[tuple(sorted(combo_ids))]
+
+    mean_ret, var_ret, t_probs = sim.evaluate_ticket_returns(
+        "E_COUPLE_PLACE", bases=[1, 2, 10], associes=[], combo_payout_fn=payout_fn
+    )
+
+    # Exact linearity of expectation: E[sum_p I_p * Y_p] == sum_p P(p) * Y_p
+    exact_sum = (
+        sim.ticket_probs("E_COUPLE_PLACE", [1, 2])["hit"] * 3.0
+        + sim.ticket_probs("E_COUPLE_PLACE", [1, 10])["hit"] * 14.0
+        + sim.ticket_probs("E_COUPLE_PLACE", [2, 10])["hit"] * 35.0
+    )
+    assert np.isclose(mean_ret, exact_sum, atol=1e-12)
+    assert var_ret > 0.0
+    assert np.isclose(
+        t_probs["any_hit"],
+        sim.ticket_probs("E_COUPLE_PLACE", [1, 2, 10])["any_hit"],
+        atol=1e-12,
+    )
+
+    # Naive unweighted-mean formula severely overestimates EV due to negative P/payout covariance
+    naive_ev = sim.expected_winning_combos("E_COUPLE_PLACE", [1, 2, 10])["hit"] * np.mean(
+        list(pair_payouts.values())
+    )
+    assert mean_ret < naive_ev * 0.70
+
+    # Also verify exact draw-level Quinté+ returns match tier probabilities
+    q_mean, q_var, q_probs = sim.evaluate_ticket_returns(
+        "E_QUINTE_PLUS",
+        bases=[1, 2, 3],
+        associes=[4, 5, 6],
+        combo_payout_fn=lambda _c, rl: {
+            "ORDRE": 5000.0,
+            "DESORDRE": 200.0,
+            "BONUS_4SUR5": 20.0,
+            "BONUS_3": 8.0,
+        }[rl],
+    )
+    ref_q = sim.ticket_probs("E_QUINTE_PLUS", bases=[1, 2, 3], associes=[4, 5, 6])
+    assert q_mean > 0.0 and q_var >= 0.0
+    for k, v in ref_q.items():
+        assert np.isclose(q_probs[k], v, atol=1e-12)
 

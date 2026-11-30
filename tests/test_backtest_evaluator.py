@@ -838,7 +838,7 @@ def test_train_and_backtest_end_to_end_synthetic_leak_free(tmp_path, monkeypatch
         assert f"stage2:{disc}" in seen_fit_calls
         assert f"payout:{disc}" in seen_fit_calls
         assert f"decision:{disc}" in seen_fit_calls
-    assert seen_fit_calls.count("stern_lambda") == 2
+    assert seen_fit_calls.count("stern_lambda") == 4
 
     # Verify all model artifacts saved and reload cleanly for both disciplines
     for disc in ("attele", "plat"):

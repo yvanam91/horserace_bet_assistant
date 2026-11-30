@@ -1,4 +1,4 @@
-"""Stage 1 fundamental LightGBM LambdaRank model (strictly zero odds) + grouped TreeSHAP."""
+"""Stage 1 fundamental LightGBM probabilistic win log-odds model (strictly zero odds) + grouped TreeSHAP."""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ import pandas as pd
 
 from core.config import FORBIDDEN_STAGE1_COLS
 
-RELEVANCE_MAP: dict[int, int] = {1: 5, 2: 3, 3: 2, 4: 1, 5: 1}
 _FORBIDDEN_LOWER: frozenset[str] = frozenset(c.lower() for c in FORBIDDEN_STAGE1_COLS)
 
 
@@ -28,14 +27,10 @@ def _assert_no_forbidden_columns(feature_cols: Sequence[str]) -> None:
         raise ValueError(f"Stage1Model received forbidden odds columns: {bad}")
 
 
-def _map_relevance(series: pd.Series) -> np.ndarray:
-    """Map finish order (`ordre_arrivee`) to graded LambdaRank relevance labels 0..5."""
-    ranks = pd.to_numeric(series, errors="coerce")
-    mapped = np.zeros(len(ranks), dtype=np.int32)
-    arr = ranks.to_numpy(dtype=np.float64)
-    for rank_val, rel in RELEVANCE_MAP.items():
-        mapped[arr == float(rank_val)] = rel
-    return mapped
+def _map_win_target(series: pd.Series) -> np.ndarray:
+    """Map finish order (`ordre_arrivee`) to binary win target (1 if 1st, else 0)."""
+    ranks = pd.to_numeric(series, errors="coerce").to_numpy(dtype=np.float64)
+    return (ranks == 1.0).astype(np.int32)
 
 
 def _format_value(val: Any) -> str:
@@ -54,7 +49,7 @@ def _format_value(val: Any) -> str:
 
 
 class Stage1Model:
-    """Zero-odds fundamental LightGBM LambdaRank model with theme-grouped TreeSHAP."""
+    """Zero-odds fundamental LightGBM probabilistic win log-odds model with theme-grouped TreeSHAP."""
 
     def __init__(
         self,
@@ -62,8 +57,8 @@ class Stage1Model:
         feature_cols: list[str],
         feature_groups: dict[str, str] | None = None,
         *,
-        n_estimators: int = 150,
-        learning_rate: float = 0.05,
+        n_estimators: int = 500,
+        learning_rate: float = 0.03,
         max_depth: int = 4,
         num_leaves: int = 15,
         min_child_samples: int | None = None,
@@ -94,7 +89,7 @@ class Stage1Model:
         self.reg_lambda: float = float(reg_lambda)
         self.random_state: int = int(random_state)
 
-        self.model: lgb.LGBMRanker | None = None
+        self.model: lgb.LGBMClassifier | None = None
 
     def _extract_features(self, df: pd.DataFrame) -> pd.DataFrame:
         """Validate zero-odds constraint and extract float64 feature matrix preserving row order."""
@@ -110,43 +105,46 @@ class Stage1Model:
         }
         return pd.DataFrame(cols_dict, index=df.index)
 
-    def _prepare_ranker_dataset(
+    def _prepare_training_dataset(
         self, df: pd.DataFrame
-    ) -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
-        """Sort rows stably by `race_id`, filter to valid multi-runner races, and build (X, y, group)."""
+    ) -> tuple[pd.DataFrame, np.ndarray]:
+        """Filter to valid multi-runner races with a recorded winner and build `(X, y_win)`."""
         for req in ("race_id", "ordre_arrivee"):
             if req not in df.columns:
                 raise ValueError(f"Stage1Model.fit requires column '{req}'.")
 
         race_sizes = df.groupby("race_id", sort=False)["race_id"].transform("size")
-        valid_mask = race_sizes >= 2
+        is_winner = (
+            pd.to_numeric(df["ordre_arrivee"], errors="coerce").to_numpy(dtype=np.float64)
+            == 1.0
+        )
+        race_has_winner = (
+            pd.Series(is_winner, index=df.index)
+            .groupby(df["race_id"], sort=False)
+            .transform("any")
+        )
+        valid_mask = (race_sizes >= 2) & race_has_winner
         work = df.loc[valid_mask].copy()
         if work.empty:
             raise ValueError(
-                "Stage1Model.fit requires at least one race with >= 2 runners."
+                "Stage1Model.fit requires at least one race with >= 2 runners and a recorded winner."
             )
 
-        # Stable sort by race_id so each query group is contiguous without disturbing caller df
+        # Stable sort by race_id for deterministic training regardless of caller row order
         race_keys = work["race_id"].astype(str)
         order = np.argsort(race_keys.to_numpy(), kind="mergesort")
         work = work.iloc[order]
-        race_keys_sorted = race_keys.iloc[order]
 
         X = self._extract_features(work)
-        y = _map_relevance(work["ordre_arrivee"])
-        groups = (
-            race_keys_sorted.groupby(race_keys_sorted, sort=False)
-            .size()
-            .to_numpy(dtype=np.int32)
-        )
-        return X, y, groups
+        y = _map_win_target(work["ordre_arrivee"])
+        return X, y
 
     def fit(
         self, df_t1: pd.DataFrame, valid_df: pd.DataFrame | None = None
     ) -> Stage1Model:
-        """Fit LightGBM LambdaRank on T1 races (strictly zero odds columns)."""
+        """Fit LightGBM binary log-loss model on T1 races (strictly zero odds columns)."""
         _assert_no_forbidden_columns(self.feature_cols)
-        X_train, y_train, group_train = self._prepare_ranker_dataset(df_t1)
+        X_train, y_train = self._prepare_training_dataset(df_t1)
 
         eff_min_child = (
             self.min_child_samples
@@ -154,11 +152,9 @@ class Stage1Model:
             else min(40, max(5, len(X_train) // 10))
         )
 
-        self.model = lgb.LGBMRanker(
-            objective="lambdarank",
-            metric="ndcg",
-            ndcg_eval_at=[1, 3, 5],
-            label_gain=[0, 1, 2, 3, 4, 5],
+        self.model = lgb.LGBMClassifier(
+            objective="binary",
+            metric="binary_logloss",
             n_estimators=self.n_estimators,
             learning_rate=self.learning_rate,
             max_depth=self.max_depth,
@@ -174,19 +170,22 @@ class Stage1Model:
             verbosity=-1,
         )
 
-        fit_kwargs: dict[str, Any] = {"group": group_train}
+        fit_kwargs: dict[str, Any] = {}
         if valid_df is not None and not valid_df.empty:
-            X_val, y_val, group_val = self._prepare_ranker_dataset(valid_df)
-            fit_params = inspect.signature(lgb.LGBMRanker.fit).parameters
-            if "eval_X" in fit_params and "eval_y" in fit_params:
-                fit_kwargs["eval_X"] = (X_val,)
-                fit_kwargs["eval_y"] = (y_val,)
-            else:
-                fit_kwargs["eval_set"] = [(X_val, y_val)]
-            fit_kwargs["eval_group"] = [group_val]
-            fit_kwargs["callbacks"] = [
-                lgb.early_stopping(stopping_rounds=30, verbose=False)
-            ]
+            try:
+                X_val, y_val = self._prepare_training_dataset(valid_df)
+            except ValueError:
+                X_val, y_val = None, None
+            if X_val is not None and y_val is not None and 0 < int(y_val.sum()) < len(y_val):
+                fit_params = inspect.signature(lgb.LGBMClassifier.fit).parameters
+                if "eval_X" in fit_params and "eval_y" in fit_params:
+                    fit_kwargs["eval_X"] = (X_val,)
+                    fit_kwargs["eval_y"] = (y_val,)
+                else:
+                    fit_kwargs["eval_set"] = [(X_val, y_val)]
+                fit_kwargs["callbacks"] = [
+                    lgb.early_stopping(stopping_rounds=30, verbose=False)
+                ]
 
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", category=UserWarning, module="lightgbm")
@@ -195,7 +194,7 @@ class Stage1Model:
         return self
 
     def predict_scores(self, df: pd.DataFrame) -> np.ndarray:
-        """Predict raw Stage 1 ranking scores preserving the exact input row order."""
+        """Predict raw Stage 1 win log-odds scores preserving the exact input row order."""
         _assert_no_forbidden_columns(self.feature_cols)
         if self.model is None:
             raise RuntimeError("Stage1Model has not been fitted yet.")
@@ -205,7 +204,7 @@ class Stage1Model:
         X = self._extract_features(df)
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", category=UserWarning, module="lightgbm")
-            scores = self.model.predict(X)
+            scores = self.model.predict(X, raw_score=True)
         return np.asarray(scores, dtype=np.float64)
 
     def explain_race(
@@ -223,14 +222,15 @@ class Stage1Model:
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", category=DeprecationWarning)
             warnings.filterwarnings("ignore", category=FutureWarning)
+            warnings.filterwarnings("ignore", category=UserWarning, module="shap")
             import shap
 
             X = self._extract_features(race_df)
             explainer = shap.TreeExplainer(self.model.booster_)
-            raw_shap = explainer.shap_values(X)
+            raw_shap = explainer(X).values
 
         if isinstance(raw_shap, list):
-            shap_matrix = np.asarray(raw_shap[0], dtype=np.float64)
+            shap_matrix = np.asarray(raw_shap[-1], dtype=np.float64)
         else:
             shap_matrix = np.asarray(raw_shap, dtype=np.float64)
         if shap_matrix.ndim == 1:

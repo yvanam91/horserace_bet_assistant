@@ -374,3 +374,33 @@ def test_stage1_integrates_with_task4_feature_groups_and_has_no_streamlit_import
         shap_map = model.explain_race(race, top_k=3)
         assert set(shap_map.keys()) == {1, 2, 3, 4, 5, 6}
 
+
+def test_stage2_imputes_missing_log_ratio_cote_instead_of_full_race_fallback():
+    """Missing morning odds (NaN log_ratio_cote) must NOT discard valid live odds."""
+    t1 = _synthetic_races(40, seed=61)
+    t2 = _synthetic_races(30, seed=62)
+    s1 = Stage1Model("ATTELE", ["f_form", "f_speed"], {}).fit(t1)
+    t2["stage1_score"] = s1.predict_scores(t2)
+
+    # Inject partial missing cote_matin -> NaN log_ratio_cote on half of T2 races
+    t2_partial = t2.copy()
+    first_rows = t2_partial.groupby("race_id", sort=False).head(1).index
+    t2_partial.loc[first_rows[:15], "log_ratio_cote"] = np.nan
+
+    s2 = Stage2Calibrator("ATTELE").fit(t2_partial)
+    # All 30 races must still enter PRE_DEPART fitting since proba_marche_live is valid
+    assert s2.t2_metrics["n_races_predepart"] == 30
+
+    # At inference: missing log_ratio_cote on one runner must still use proba_marche_live
+    race = t2[t2["race_id"] == "R0"].copy()
+    race.iloc[0, race.columns.get_loc("log_ratio_cote")] = np.nan
+    pred = s2.predict_probabilities(race, mode="PRE_DEPART")
+    assert np.isclose(pred["p_predepart"].sum(), 1.0, atol=1e-9)
+    assert not np.allclose(pred["p_predepart"], pred["p_fondamentale"])
+
+    # Also works when log_ratio_cote column is entirely absent
+    race_no_lrc = race.drop(columns=["log_ratio_cote"])
+    pred_no_lrc = s2.predict_probabilities(race_no_lrc, mode="PRE_DEPART")
+    assert np.isclose(pred_no_lrc["p_predepart"].sum(), 1.0, atol=1e-9)
+    assert not np.allclose(pred_no_lrc["p_predepart"], pred_no_lrc["p_fondamentale"])
+

@@ -469,57 +469,36 @@ class BetDecisionEngine:
         simulator: RaceSimulator,
         nb_partants: int,
     ) -> _EvaluatedTicket:
-        probs = simulator.ticket_probs(bet_type, bases, associes)
-        exp_combos = simulator.expected_winning_combos(bet_type, bases, associes)
-        p_hit = float(probs["any_hit"])
-
         base_ticket_cost = build_champ_reduit_cost(
             bet_type, len(bases), len(associes), flexi
         )
         n_units = float(ticket_cost) / base_ticket_cost if base_ticket_cost > 0.0 else 1.0
-        base_odds = [odds_map[rid] for rid in bases]
-        assoc_odds = [odds_map[rid] for rid in associes]
 
-        if bet_type == "E_QUINTE_PLUS":
-            expected_payout = 0.0
-            second_moment_per_eur = 0.0
-            for sim_key, rank_label in _QUINTE_TIERS:
-                mu_combos = float(exp_combos.get(sim_key, 0.0))
-                if mu_combos <= 0.0:
-                    continue
-                pay_per_base = self.payout_estimator.estimate_ticket_tier_payout(
-                    bet_type,
-                    rank_label,
-                    base_odds,
-                    assoc_odds,
-                    nb_partants,
-                )
-                tier_ev = n_units * flexi * mu_combos * pay_per_base
-                expected_payout += tier_ev
-                p_tier = float(probs.get(sim_key, 0.0))
-                if p_tier > 0.0:
-                    second_moment_per_eur += (tier_ev / ticket_cost) ** 2 / p_tier
-                elif p_hit > 0.0:
-                    second_moment_per_eur += (tier_ev / ticket_cost) ** 2 / p_hit
+        payout_cache: dict[tuple[tuple[int, ...], str], float] = {}
 
-            mean_per_eur = expected_payout / ticket_cost
-            variance_per_eur = max(second_moment_per_eur - mean_per_eur**2, 0.0)
-        else:
-            mu_combos = float(exp_combos["hit"])
-            pay_per_base = self.payout_estimator.estimate_ticket_tier_payout(
-                bet_type,
-                "WIN",
-                base_odds,
-                assoc_odds,
-                nb_partants,
+        def _combo_payout(combo_ids: tuple[int, ...], rank_label: str) -> float:
+            key = (combo_ids, rank_label)
+            cached = payout_cache.get(key)
+            if cached is not None:
+                return cached
+            sel_odds = [odds_map[rid] for rid in combo_ids if rid in odds_map]
+            val = self.payout_estimator.estimate_payout(
+                bet_type, sel_odds, nb_partants, rank_label=rank_label
             )
-            expected_payout = n_units * flexi * mu_combos * pay_per_base
-            mean_per_eur = expected_payout / ticket_cost
-            if p_hit > 0.0:
-                cond_return_per_eur = mean_per_eur / p_hit
-                variance_per_eur = max(p_hit * (1.0 - p_hit) * (cond_return_per_eur**2), 0.0)
-            else:
-                variance_per_eur = 0.0
+            payout_cache[key] = val
+            return val
+
+        mean_ret_base, var_ret_base, probs = simulator.evaluate_ticket_returns(
+            bet_type, bases, associes, _combo_payout
+        )
+        p_hit = float(probs["any_hit"])
+        scale = n_units * flexi
+        expected_payout = scale * mean_ret_base
+        variance_per_eur = (
+            max(((scale / ticket_cost) ** 2) * var_ret_base, 0.0)
+            if ticket_cost > 0.0
+            else 0.0
+        )
 
         expected_roi = (expected_payout - ticket_cost) / ticket_cost
         risk_adjusted_score = expected_roi / math.sqrt(max(variance_per_eur, _VARIANCE_FLOOR))
@@ -1053,9 +1032,15 @@ class BetDecisionEngine:
         for bt in ALL_BET_TYPES:
             race_lists = precomputed[bt]
             n_eligible = sum(1 for lst in race_lists if lst)
-            min_bets = max(3, min(10, int(0.05 * n_eligible))) if n_eligible >= 3 else max(1, n_eligible)
+            if n_eligible >= 200:
+                min_bets = max(20, min(30, int(0.02 * n_eligible)))
+            elif n_eligible >= 3:
+                min_bets = max(3, min(10, int(0.05 * n_eligible)))
+            else:
+                min_bets = max(1, n_eligible)
             guardrail = float(HIT_RATE_GUARDRAILS[bt])
             p_grid = tuple(p for p in p_grid_all if p <= guardrail + 0.15)
+            half_split = n_races // 2
 
             best_cfg: tuple[float, float] | None = None
             best_obj = -math.inf
@@ -1067,8 +1052,14 @@ class BetDecisionEngine:
                     staked = 0.0
                     returned = 0.0
                     hits = 0
+                    h1_bets = 0
+                    h1_staked = 0.0
+                    h1_ret = 0.0
+                    h2_bets = 0
+                    h2_staked = 0.0
+                    h2_ret = 0.0
 
-                    for lst in race_lists:
+                    for r_idx, lst in enumerate(race_lists):
                         if not lst:
                             continue
                         qual = [
@@ -1093,6 +1084,14 @@ class BetDecisionEngine:
                         returned += chosen_ret
                         if chosen_ret > 0.0:
                             hits += 1
+                        if r_idx < half_split:
+                            h1_bets += 1
+                            h1_staked += chosen_t.ticket_cost
+                            h1_ret += chosen_ret
+                        else:
+                            h2_bets += 1
+                            h2_staked += chosen_t.ticket_cost
+                            h2_ret += chosen_ret
 
                     if n_bets < min_bets or staked <= 0.0:
                         continue
@@ -1100,6 +1099,14 @@ class BetDecisionEngine:
                     hit_rate = hits / float(n_bets)
                     if roi <= 0.0 or hit_rate < guardrail:
                         continue
+
+                    # On large T2 panels, require chronological split-half stability so
+                    # grid search cannot overfit to a single lucky burst on one half of T2.
+                    if n_eligible >= 200 and h1_bets >= 5 and h2_bets >= 5:
+                        roi_h1 = (h1_ret - h1_staked) / h1_staked
+                        roi_h2 = (h2_ret - h2_staked) / h2_staked
+                        if min(roi_h1, roi_h2) < -0.15:
+                            continue
 
                     # Balance ROI and sample volume
                     obj = roi * math.sqrt(float(n_bets))

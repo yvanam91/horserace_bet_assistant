@@ -110,20 +110,22 @@ def _parse_combo_ids(raw_combo: Any) -> list[int]:
 def _extract_feature_vector(
     selection_odds: Sequence[float], nb_partants: int
 ) -> np.ndarray:
-    """Compute `[log(mean_odds), mean(log(odds)), log(max_odds), log(nb_partants)]`."""
+    """Compute `[log(mean_odds), mean(log(odds)), log(max_odds), log(nb_partants), mean(log(odds))^2]`."""
     arr = np.asarray(selection_odds, dtype=np.float64)
     arr = arr[np.isfinite(arr) & (arr > 1.0)]
     if arr.size == 0:
         arr = np.array([5.0], dtype=np.float64)
     clipped = np.clip(arr, _ODDS_MIN, _ODDS_MAX)
     log_odds = np.log(clipped)
+    mean_log_odds = float(np.mean(log_odds))
     nb = max(int(nb_partants), 2)
     return np.array(
         [
             math.log(float(np.mean(clipped))),
-            float(np.mean(log_odds)),
+            mean_log_odds,
             math.log(float(np.max(clipped))),
             math.log(float(nb)),
+            mean_log_odds * mean_log_odds,
         ],
         dtype=np.float64,
     )
@@ -426,7 +428,8 @@ class OnlinePayoutEstimator:
         if params is not None:
             feat = _extract_feature_vector(combo_odds, nb_partants)
             coef = np.asarray(params["coef"], dtype=np.float64)
-            log_pred = float(params["intercept"]) + float(np.dot(coef, feat))
+            # Backward-compatible with legacy 4-feature serialized payout models
+            log_pred = float(params["intercept"]) + float(np.dot(coef, feat[: len(coef)]))
             log_pred = float(np.clip(log_pred, params["log_min"], params["log_max"]))
             return float(math.exp(log_pred))
 

@@ -156,10 +156,8 @@ class Stage2Calibrator:
         pre_races_a: list[tuple[np.ndarray, np.ndarray]] = []
         pre_races_b: list[tuple[np.ndarray, np.ndarray]] = []
 
-        has_live_cols = (
-            "log_ratio_cote" in df_t2_oof.columns
-            and "proba_marche_live" in df_t2_oof.columns
-        )
+        has_pml_col = "proba_marche_live" in df_t2_oof.columns
+        has_lrc_col = "log_ratio_cote" in df_t2_oof.columns
 
         for _, sub in ordered_races:
             w = _winner_weights(sub)
@@ -174,18 +172,20 @@ class Stage2Calibrator:
 
             prep_races.append((s.reshape(-1, 1), w))
 
-            if has_live_cols:
-                lrc = pd.to_numeric(sub["log_ratio_cote"], errors="coerce").to_numpy(
-                    dtype=np.float64
-                )
+            if has_pml_col:
                 pml = pd.to_numeric(
                     sub["proba_marche_live"], errors="coerce"
                 ).to_numpy(dtype=np.float64)
-                if (
-                    np.all(np.isfinite(lrc))
-                    and np.all(np.isfinite(pml))
-                    and np.all(pml > 0.0)
-                ):
+                if np.all(np.isfinite(pml)) and np.all(pml > 0.0):
+                    if has_lrc_col:
+                        lrc_raw = pd.to_numeric(
+                            sub["log_ratio_cote"], errors="coerce"
+                        ).to_numpy(dtype=np.float64)
+                        # Missing morning odds (NaN log_ratio_cote) -> neutral 0.0 drift
+                        # rather than dropping the race's valid live market probabilities.
+                        lrc = np.where(np.isfinite(lrc_raw), lrc_raw, 0.0)
+                    else:
+                        lrc = np.zeros(len(s), dtype=np.float64)
                     log_pm = np.log(np.clip(pml, _PROB_CLIP_MIN, 1.0))
                     pre_races_a.append((np.column_stack([s, lrc]), w))
                     pre_races_b.append((np.column_stack([s, lrc, log_pm]), w))
@@ -331,9 +331,8 @@ class Stage2Calibrator:
         p_fond = np.full(n_rows, np.nan, dtype=np.float64)
         p_pre = np.full(n_rows, np.nan, dtype=np.float64)
 
-        has_live_cols = (
-            "log_ratio_cote" in out.columns and "proba_marche_live" in out.columns
-        )
+        has_pml_col = "proba_marche_live" in out.columns
+        has_lrc_col = "log_ratio_cote" in out.columns
 
         # Group by positional indices so any arbitrary DataFrame index is preserved untouched
         pos_groups: dict[Any, list[int]] = {}
@@ -347,14 +346,14 @@ class Stage2Calibrator:
             pd.to_numeric(out["log_ratio_cote"], errors="coerce").to_numpy(
                 dtype=np.float64
             )
-            if has_live_cols
+            if has_lrc_col
             else None
         )
         pml_all = (
             pd.to_numeric(out["proba_marche_live"], errors="coerce").to_numpy(
                 dtype=np.float64
             )
-            if has_live_cols
+            if has_pml_col
             else None
         )
 
@@ -370,21 +369,22 @@ class Stage2Calibrator:
             p_fond[idx] = p_f
 
             if mode_norm == "PRE_DEPART":
-                if not has_live_cols or lrc_all is None or pml_all is None:
+                if not has_pml_col or pml_all is None:
                     p_pre[idx] = p_f
                     continue
 
-                lrc = lrc_all[idx]
                 pml = pml_all[idx]
-                live_valid = (
-                    np.all(np.isfinite(lrc))
-                    and np.all(np.isfinite(pml))
-                    and np.all(pml > 0.0)
-                )
+                live_valid = np.all(np.isfinite(pml)) and np.all(pml > 0.0)
                 if not live_valid:
                     # Clean fallback to Stage 1 fundamental probabilities when live odds are missing
                     p_pre[idx] = p_f
                 else:
+                    if lrc_all is not None:
+                        lrc_raw = lrc_all[idx]
+                        lrc = np.where(np.isfinite(lrc_raw), lrc_raw, 0.0)
+                    else:
+                        lrc = np.zeros(len(idx), dtype=np.float64)
+
                     if self.use_market_anchor:
                         log_pm = np.log(np.clip(pml, _PROB_CLIP_MIN, 1.0))
                         u_pre = (

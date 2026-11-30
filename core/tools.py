@@ -284,9 +284,11 @@ def load_race_sim_params(
     stern_path = disc_dir / "stern_lambda.json"
     if stern_path.exists():
         try:
-            stern_lambda = float(
-                json.loads(stern_path.read_text(encoding="utf-8"))["stern_lambda"]
-            )
+            stern_payload = json.loads(stern_path.read_text(encoding="utf-8"))
+            if mode_norm == "PRE_DEPART" and "stern_lambda_predepart" in stern_payload:
+                stern_lambda = float(stern_payload["stern_lambda_predepart"])
+            else:
+                stern_lambda = float(stern_payload["stern_lambda"])
         except Exception:
             stern_lambda = 0.85
 
@@ -354,7 +356,10 @@ def _load_discipline_artifacts(
     stage1 = Stage1Model.load(stage1_path)
     stage2 = Stage2Calibrator.load(stage2_path)
     stern_payload = json.loads(stern_path.read_text(encoding="utf-8"))
-    stern_lambda = float(stern_payload["stern_lambda"])
+    if mode == "PRE_DEPART" and "stern_lambda_predepart" in stern_payload:
+        stern_lambda = float(stern_payload["stern_lambda_predepart"])
+    else:
+        stern_lambda = float(stern_payload["stern_lambda"])
     decision_engine = BetDecisionEngine.load(engine_path)
     return stage1, stage2, stern_lambda, decision_engine
 
@@ -891,9 +896,6 @@ def simulate_ticket(
                 break
 
     sim = RaceSimulator(win_probs, stern_lambda=float(stern_lambda), n_draws=int(n_draws), seed=42)
-    probs = sim.ticket_probs(bt, base_list, assoc_list)
-    exp_combos = sim.expected_winning_combos(bt, base_list, assoc_list)
-    p_hit = float(probs["any_hit"])
 
     sel_ids = base_list + assoc_list
     runner_odds: dict[int, float] = {}
@@ -903,8 +905,6 @@ def simulate_ticket(
         else:
             used_model_odds_fallback = True
             runner_odds[num] = 1.0 / max(win_probs.get(num, 0.01), 0.01)
-    base_odds = [runner_odds[num] for num in base_list]
-    assoc_odds = [runner_odds[num] for num in assoc_list]
 
     est = (
         payout_estimator
@@ -912,31 +912,23 @@ def simulate_ticket(
         else OnlinePayoutEstimator.default_fallback(report.race_meta.discipline)
     )
 
-    if bt in ("E_SIMPLE_GAGNANT", "E_SIMPLE_PLACE"):
-        pos_probs = sim.runner_position_probs()
-        prob_key = "p_win" if bt == "E_SIMPLE_GAGNANT" else "p_place"
-        expected_payout = sum(
-            flexi_val
-            * float(pos_probs[num][prob_key])
-            * est.estimate_payout(bt, [runner_odds[num]], nb_partants, rank_label="WIN")
-            for num in sel_ids
-        )
-    elif bt == "E_QUINTE_PLUS":
-        expected_payout = 0.0
-        for sim_key, rank_label in _QUINTE_TIERS:
-            mu = float(exp_combos.get(sim_key, 0.0))
-            if mu <= 0.0:
-                continue
-            pay = est.estimate_ticket_tier_payout(
-                bt, rank_label, base_odds, assoc_odds, nb_partants
-            )
-            expected_payout += flexi_val * mu * pay
-    else:
-        mu = float(exp_combos.get("hit", 0.0))
-        pay = est.estimate_ticket_tier_payout(
-            bt, "WIN", base_odds, assoc_odds, nb_partants
-        )
-        expected_payout = flexi_val * mu * pay
+    payout_cache: dict[tuple[tuple[int, ...], str], float] = {}
+
+    def _combo_payout(combo_ids: tuple[int, ...], rank_label: str) -> float:
+        key = (combo_ids, rank_label)
+        cached = payout_cache.get(key)
+        if cached is not None:
+            return cached
+        sel_o = [runner_odds[num] for num in combo_ids if num in runner_odds]
+        val = est.estimate_payout(bt, sel_o, nb_partants, rank_label=rank_label)
+        payout_cache[key] = val
+        return val
+
+    mean_ret_base, _, probs = sim.evaluate_ticket_returns(
+        bt, base_list, assoc_list, _combo_payout
+    )
+    p_hit = float(probs["any_hit"])
+    expected_payout = flexi_val * mean_ret_base
 
     expected_roi = (
         (expected_payout - ticket_cost) / ticket_cost if ticket_cost > 0.0 else 0.0
