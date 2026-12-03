@@ -404,3 +404,115 @@ def test_review_fixes_delimiter_breakout_assistant_length_tool_args_and_default_
     assert fn_results["call_null_flexi"]["flexi"] == pytest.approx(1.0)
     assert "error" in fn_results["call_str_bases"]
 
+
+def test_generate_daily_briefing_uses_argon_stateless_with_daily_guardrails_and_key_scrub(
+    tmp_path, monkeypatch
+):
+    from core.llm.race_analyst import (
+        MissingApiKeyError,
+        RaceAnalystError,
+        generate_daily_briefing,
+    )
+    from core.schemas import DailyRaceDigest, DailySummaryReport
+
+    opp_rec = Recommendation(
+        bet_type="E_SIMPLE_GAGNANT",
+        selection_label="N°1",
+        ticket_cost=10.0,
+        p_hit=0.38,
+        expected_roi=0.29,
+        summary="E_SIMPLE_GAGNANT N°1",
+        tier="OPPORTUNITE",
+        estimated_win_payout=34.0,
+    )
+    pleasure_ticket = SuggestedTicket(
+        bet_type="E_COUPLE_PLACE",
+        selection_label="1 - 2",
+        bases=[1, 2],
+        associes=[],
+        flexi=1.0,
+        ticket_cost=5.0,
+        p_hit=0.52,
+        estimated_win_payout=8.5,
+        expected_payout=4.42,
+        expected_roi=-0.116,
+        reason="Course lisible",
+    )
+    pleasure_rec = Recommendation(
+        bet_type="NO_BET",
+        selection_label="Aucun pari ROIste strict",
+        ticket_cost=0.0,
+        p_hit=0.0,
+        expected_roi=0.0,
+        summary="Ticket plaisir suggéré.",
+        tier="TICKET_PLAISIR",
+        pleasure_ticket=pleasure_ticket,
+    )
+    summary = DailySummaryReport(
+        date="2026-12-03",
+        mode="PREPARATION",
+        budget_eur=10.0,
+        timestamp_utc="2026-12-03T08:00:00Z",
+        n_races_total=12,
+        n_races_scanned=12,
+        opportunities=[
+            DailyRaceDigest(
+                race_id="2026-12-03_R1_C1",
+                date="2026-12-03",
+                reunion=1,
+                course=1,
+                hippodrome="VINCENNES",
+                discipline="ATTELE",
+                distance=2700,
+                nb_partants=12,
+                heure_depart="13:50",
+                readability_score=0.28,
+                entropy_norm=0.72,
+                top_runners=[{"num_pmu": 1, "nom": "STAR_1", "p_fondamentale": 0.38, "cote_matin": 3.4, "alerts": []}],
+                recommendation=opp_rec,
+            )
+        ],
+        pleasure_plays=[
+            DailyRaceDigest(
+                race_id="2026-12-03_R1_C4",
+                date="2026-12-03",
+                reunion=1,
+                course=4,
+                hippodrome="VINCENNES",
+                discipline="ATTELE",
+                distance=2100,
+                nb_partants=10,
+                heure_depart="15:35",
+                readability_score=0.21,
+                entropy_norm=0.79,
+                top_runners=[{"num_pmu": 1, "nom": "BON_1", "p_fondamentale": 0.30, "cote_matin": 2.9, "alerts": []}],
+                recommendation=pleasure_rec,
+            )
+        ],
+    )
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    empty_env = tmp_path / ".env"
+    empty_env.write_text("GEMINI_API_KEY=\n", encoding="utf-8")
+    with pytest.raises(MissingApiKeyError):
+        generate_daily_briefing(summary, env_path=empty_env)
+
+    fake_client = _FakeClient([_FakeInteraction(output_text="Bonjour ! Belle journée à Vincennes avec la R1C1 en tête.")])
+    text = generate_daily_briefing(summary, client=fake_client)
+    assert "Vincennes" in text
+    call = fake_client.interactions.calls[0]
+    assert call["model"] == "gemini-4-argon"
+    assert call["store"] is False
+    assert "tools" not in call
+    assert "2026-12-03" in call["system_instruction"]
+    assert "<DAILY_DATA_JSON>" in call["input"]
+    assert "R1_C1" in call["input"]
+    assert "R1_C4" in call["input"]
+
+    secret = "SECRET_DAILY_KEY_999"
+    err_client = _FakeClient([RuntimeError(f"Failed with {secret}")])
+    with pytest.raises(RaceAnalystError) as exc_info:
+        generate_daily_briefing(summary, api_key=secret, client=err_client)
+    assert secret not in str(exc_info.value)
+
+

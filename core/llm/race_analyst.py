@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from core.betting.payout_estimator import OnlinePayoutEstimator
-from core.schemas import RaceReport
+from core.schemas import DailyRaceDigest, DailySummaryReport, RaceReport
 from core.tools import explain_runner, get_domain_insight, simulate_ticket
 
 DEFAULT_GEMINI_MODEL: str = "gemini-4-argon"
@@ -435,6 +435,146 @@ def generate_race_briefing(
     except Exception as exc:
         raise RaceAnalystError(
             _scrub_secret(f"Erreur lors de l'appel à Gemini ({resolved_model}) : {exc}", resolved_key)
+        ) from exc
+
+    text = _extract_output_text(interaction)
+    if not text:
+        raise RaceAnalystError("Réponse vide reçue depuis le modèle Gemini.")
+    return text
+
+
+def _serialize_daily_digest(d: DailyRaceDigest) -> dict[str, Any]:
+    rec = d.recommendation
+    out: dict[str, Any] = {
+        "race_id": d.race_id,
+        "reunion_course": f"R{d.reunion}C{d.course}",
+        "hippodrome": d.hippodrome,
+        "discipline": d.discipline,
+        "distance": d.distance,
+        "nb_partants": d.nb_partants,
+        "heure_depart": d.heure_depart,
+        "is_quinte": d.is_quinte,
+        "is_pick5": d.is_pick5,
+        "lisibilite_pct": round(d.readability_score * 100.0, 1),
+        "has_morning_odds": d.has_morning_odds,
+        "tier": rec.tier,
+        "top_sportifs": [
+            {
+                "num_pmu": r["num_pmu"],
+                "nom": r["nom"],
+                "p_sportive_pct": round(float(r.get("p_fondamentale", 0.0)) * 100.0, 1),
+                "cote_matin": r.get("cote_matin"),
+                "alertes": r.get("alerts") or [],
+            }
+            for r in d.top_runners
+        ],
+    }
+    if rec.tier == "OPPORTUNITE" and rec.bet_type != "NO_BET":
+        out["pari_opportunite"] = {
+            "bet_type": rec.bet_type,
+            "selection": rec.selection_label,
+            "mise_eur": round(rec.ticket_cost, 2),
+            "p_hit_pct": round(rec.p_hit * 100.0, 1),
+            "rapport_si_gagnant_eur": round(rec.estimated_win_payout, 2),
+            "roi_attendu_pct": round(rec.expected_roi * 100.0, 1),
+        }
+    elif rec.tier == "TICKET_PLAISIR" and rec.pleasure_ticket is not None:
+        pt = rec.pleasure_ticket
+        out["ticket_plaisir"] = {
+            "bet_type": pt.bet_type,
+            "selection": pt.selection_label,
+            "mise_eur": round(pt.ticket_cost, 2),
+            "p_hit_pct": round(pt.p_hit * 100.0, 1),
+            "rapport_si_gagnant_eur": round(pt.estimated_win_payout, 2),
+            "roi_attendu_pct": round(pt.expected_roi * 100.0, 1),
+        }
+    if rec.event_tickets:
+        out["event_tickets"] = [
+            {
+                "bet_type": et.bet_type,
+                "selection": et.selection_label,
+                "mise_eur": round(et.ticket_cost, 2),
+                "p_hit_pct": round(et.p_hit * 100.0, 1),
+                "rapport_si_gagnant_eur": round(et.estimated_win_payout, 2),
+                "roi_attendu_pct": round(et.expected_roi * 100.0, 1),
+            }
+            for et in rec.event_tickets
+        ]
+    return out
+
+
+def build_daily_context_payload(summary: DailySummaryReport) -> dict[str, Any]:
+    """Serialize a DailySummaryReport into a compact JSON payload for daily AI briefing."""
+    return {
+        "date": summary.date,
+        "mode": summary.mode,
+        "budget_eur": summary.budget_eur,
+        "compteurs": {
+            "total": summary.n_races_total,
+            "scannees": summary.n_races_scanned,
+            "erreurs": summary.n_races_failed,
+            "opportunites": len(summary.opportunities),
+            "tickets_plaisir": len(summary.pleasure_plays),
+            "a_eviter": len(summary.avoid_races),
+            "en_attente_cotes_matin": len(summary.awaiting_odds_races),
+            "evenements_q_sp5": len(summary.event_races),
+        },
+        "opportunites": [_serialize_daily_digest(d) for d in summary.opportunities],
+        "tickets_plaisir": [_serialize_daily_digest(d) for d in summary.pleasure_plays[:10]],
+        "evenements_q_sp5": [_serialize_daily_digest(d) for d in summary.event_races],
+        "en_attente_cotes_matin": [_serialize_daily_digest(d) for d in summary.awaiting_odds_races[:6]],
+    }
+
+
+def generate_daily_briefing(
+    summary: DailySummaryReport,
+    *,
+    api_key: str | None = None,
+    client: Any = None,
+    model: str | None = None,
+    env_path: Path = DEFAULT_ENV_PATH,
+) -> str:
+    """Generate a concise conversational French morning briefing for today's scanned programme."""
+    genai_client, resolved_key = _build_genai_client(api_key, client, env_path=env_path)
+    resolved_model = _resolve_model(model)
+    context_json = json.dumps(build_daily_context_payload(summary), ensure_ascii=False)
+
+    sys_inst = (
+        f"Tu es un copilote hippique PMU.fr en ligne, dédié UNIQUEMENT à la préparation "
+        f"du programme français du jour ({summary.date}, mode PREPARATION sportif pur).\n\n"
+        "RÈGLES STRICTES :\n"
+        "1. Appuie-toi exclusivement sur <DAILY_DATA_JSON>. N'invente aucune course, cote, "
+        "probabilité ou statistique absente des données.\n"
+        "2. Reste strictement dans l'univers du programme hippique du jour.\n"
+        "3. Adopte un ton conversationnel, direct et utile (comme un briefer turf du matin qui "
+        "t'aide à prioriser les courses à approfondir dans l'onglet Analyse de course).\n"
+        "4. Respecte l'ordre de priorité : commence par les 🟢 Opportunités (ROI positif), "
+        "puis les 🟡 Tickets plaisir les plus lisibles, puis un mot sur le Quinté+ / Super Pick 5 "
+        "du jour s'il y en a un, et signale brièvement s'il reste des courses sans cotes matin.\n"
+        "5. Si aucune Opportunité ROI positive n'est détectée ce matin, dis-le franchement sans "
+        "survendre les tickets plaisir, et rappelle que les cotes pré-départ pourront faire "
+        "évoluer certains spots."
+    )
+
+    prompt = (
+        f"<DAILY_DATA_JSON>\n{context_json}\n</DAILY_DATA_JSON>\n\n"
+        "Rédige la synthèse matinale de la journée en français (8 à 12 lignes max, aérées) "
+        "pour guider le joueur vers les courses à approfondir en priorité."
+    )
+
+    try:
+        interaction = genai_client.interactions.create(
+            model=resolved_model,
+            system_instruction=sys_inst,
+            input=prompt,
+            store=False,
+        )
+    except Exception as exc:
+        raise RaceAnalystError(
+            _scrub_secret(
+                f"Erreur lors de la génération de la synthèse du jour ({resolved_model}) : {exc}",
+                resolved_key,
+            )
         ) from exc
 
     text = _extract_output_text(interaction)

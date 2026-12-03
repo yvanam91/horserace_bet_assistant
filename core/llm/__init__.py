@@ -8,8 +8,10 @@ from core.llm.race_analyst import (
     MAX_USER_MESSAGE_CHARS,
     MissingApiKeyError,
     RaceAnalystError,
+    build_daily_context_payload,
     build_race_context_payload,
     chat_about_race,
+    generate_daily_briefing,
     generate_race_briefing,
     load_gemini_api_key,
 )
@@ -22,8 +24,10 @@ __all__ = [
     "MAX_USER_MESSAGE_CHARS",
     "MissingApiKeyError",
     "RaceAnalystError",
+    "build_daily_context_payload",
     "build_race_context_payload",
     "chat_about_race",
+    "generate_daily_briefing",
     "generate_race_briefing",
     "load_gemini_api_key",
 ]
