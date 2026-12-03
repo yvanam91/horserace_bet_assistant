@@ -984,3 +984,171 @@ def test_streamlit_tab1_renders_six_stacked_sections_in_exact_order():
     assert "ai_chat_race_key" in src
 
 
+def test_scan_day_races_categorizes_opportunities_pleasure_events_awaiting_odds_and_failures(
+    tmp_path, monkeypatch
+):
+    from core.betting.decision import ALL_BET_TYPES, BetDecisionEngine
+    from core.betting.payout_estimator import OnlinePayoutEstimator
+    from core.models.stage1 import Stage1Model
+    from core.tools import scan_day_races
+
+    date_iso = "2026-12-03"
+    date_str = "03122026"
+    models_dir = tmp_path / "models"
+    _build_synthetic_attele_artifacts(models_dir)
+
+    # Configure ATTELE PREPARATION decision engine with reasonable thresholds so
+    # an obvious morning value edge qualifies as OPPORTUNITE while normal odds go to TICKET_PLAISIR
+    disc_dir = models_dir / "attele"
+    est = OnlinePayoutEstimator.default_fallback("ATTELE")
+    eng = BetDecisionEngine(
+        "ATTELE",
+        est,
+        ev_margins={bt: 0.15 for bt in ALL_BET_TYPES},
+        min_p_hit={bt: 0.15 for bt in ALL_BET_TYPES},
+        disabled_bet_types={"E_QUINTE_PLUS", "SUPER_PICK_5", "E_COUPLE_GAGNANT", "E_DEUX_SUR_QUATRE"},
+    )
+    eng.save(disc_dir / "decision_engine.json")
+
+    # Guard: scan_day_races must NOT call TreeSHAP (explain_race)
+    def _forbid_shap(*_args, **_kwargs):
+        raise AssertionError("scan_day_races must skip TreeSHAP explain_race")
+
+    monkeypatch.setattr(Stage1Model, "explain_race", _forbid_shap)
+
+    def _make_runners(n: int, morning_odds: list[float | None], live_odds: list[float | None]):
+        rows = []
+        for i in range(1, n + 1):
+            # Make runner 1 clearly strongest in fundamental features for readable races
+            mus = "1a1a1a" if i == 1 else ("2a2a3a" if i == 2 else "6a7a8a")
+            row: dict[str, Any] = {
+                "numPmu": i,
+                "nom": f"H_{i}",
+                "statut": "PARTANT",
+                "age": 6,
+                "sexe": "HONGRE",
+                "driver": f"DRV_{i}",
+                "entraineur": f"TRN_{i}",
+                "musique": mus,
+                "deferre": "DEFERRE_ANTERIEURS_POSTERIEURS" if i == 1 else "FERRE",
+                "avisEntraineur": "NEUTRE",
+                "handicapDistance": 2700,
+                "gainsParticipant": {"gainsCarriere": 150000 if i == 1 else 20000, "gainsAnneeEnCours": 50000 if i == 1 else 5000},
+                "nombreCourses": 20,
+                "nombreVictoires": 8 if i == 1 else 1,
+                "nombrePlaces": 14 if i == 1 else 4,
+            }
+            if morning_odds[i - 1] is not None:
+                row["dernierRapportReference"] = {"rapport": morning_odds[i - 1]}
+            if live_odds[i - 1] is not None:
+                row["dernierRapportDirect"] = {"rapport": live_odds[i - 1]}
+            rows.append(row)
+        return {"participants": rows}
+
+    # Build 5 races:
+    # C1: Huge morning value on #1 (cote_matin=20.0) -> OPPORTUNITE
+    # C2: Readable race, tight morning odds (no +15% EV, >= -20% EV) -> TICKET_PLAISIR or OPPORTUNITE
+    # C3: 10-runner Quinté+ -> appears in event_races regardless of tier
+    # C4: No morning odds at all (only live odds present -> ignored in PREPARATION!) -> awaiting_odds_races
+    # C5: Missing participants route -> fails gracefully into failed_race_ids
+    programme_payload = {
+        "programme": {
+            "reunions": [
+                {
+                    "numOfficiel": 1,
+                    "pays": {"code": "FRA"},
+                    "hippodrome": {"libelleCourt": "VINCENNES"},
+                    "courses": [
+                        {
+                            "numOrdre": c,
+                            "discipline": "ATTELE",
+                            "statut": "A_PARTIR",
+                            "distance": 2700,
+                            "nombreDeclaresPartants": 10 if c == 3 else 8,
+                            "heureDepart": 1796295600000 + c * 1800000,
+                            "paris": (
+                                [{"typePari": "E_QUINTE_PLUS"}, {"typePari": "E_SIMPLE_GAGNANT"}]
+                                if c == 3
+                                else [{"typePari": "E_SIMPLE_GAGNANT"}, {"typePari": "E_SIMPLE_PLACE"}]
+                            ),
+                        }
+                        for c in range(1, 6)
+                    ],
+                }
+            ]
+        }
+    }
+
+    routes: dict[str, Any] = {f"/programme/{date_str}": programme_payload}
+    course_detail = {"typePiste": "MACHEFER", "corde": "CORDE_GAUCHE"}
+    for c in range(1, 5):
+        routes[f"/programme/{date_str}/R1/C{c}"] = course_detail
+        routes[f"/programme/{date_str}/R1/C{c}/performances-detaillees/pretty"] = {"participants": []}
+
+    routes[f"/programme/{date_str}/R1/C1/participants?specialisation=INTERNET"] = _make_runners(
+        8,
+        morning_odds=[20.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0],
+        live_odds=[1.5, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0],
+    )
+    routes[f"/programme/{date_str}/R1/C2/participants?specialisation=INTERNET"] = _make_runners(
+        8,
+        morning_odds=[2.2, 3.8, 6.5, 9.0, 12.0, 16.0, 20.0, 25.0],
+        live_odds=[2.2, 3.8, 6.5, 9.0, 12.0, 16.0, 20.0, 25.0],
+    )
+    routes[f"/programme/{date_str}/R1/C3/participants?specialisation=INTERNET"] = _make_runners(
+        10,
+        morning_odds=[4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 12.0, 15.0, 18.0, 22.0],
+        live_odds=[4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 12.0, 15.0, 18.0, 22.0],
+    )
+    routes[f"/programme/{date_str}/R1/C4/participants?specialisation=INTERNET"] = _make_runners(
+        8,
+        morning_odds=[None] * 8,
+        live_odds=[2.5, 4.0, 5.0, 7.0, 9.0, 12.0, 15.0, 20.0],
+    )
+    # C5 intentionally has empty participants -> triggers per-race error isolation
+    routes[f"/programme/{date_str}/R1/C5"] = course_detail
+    routes[f"/programme/{date_str}/R1/C5/participants?specialisation=INTERNET"] = {"participants": []}
+
+    session = _MockPMUSession(routes)
+    client = PMUOnlineClient(
+        cache_dir=tmp_path / "cache",
+        snapshot_dir=tmp_path / "snapshots",
+        sleep_range=(0.0, 0.0),
+        session=session,  # type: ignore[arg-type]
+    )
+
+    progress_events: list[tuple[int, int, str]] = []
+    summary = scan_day_races(
+        date_iso,
+        budget_eur=10.0,
+        disciplines=("ATTELE",),
+        artifacts_dir=models_dir,
+        history_dir=tmp_path / "nonexistent",
+        client=client,
+        n_draws=2000,
+        progress_callback=lambda cur, tot, lbl: progress_events.append((cur, tot, lbl)),
+    )
+
+    assert summary.date == date_iso
+    assert summary.mode == "PREPARATION"
+    assert summary.n_races_total == 5
+    assert summary.n_races_scanned == 4
+    assert summary.n_races_failed == 1
+    assert f"{date_iso}_R1_C5" in summary.failed_race_ids
+    assert len(progress_events) == 5
+
+    # C1 must be an OPPORTUNITY (cote_matin=20.0 on #1 ignored cote_live=1.5!)
+    assert any(r.race_id == f"{date_iso}_R1_C1" for r in summary.opportunities)
+    # C3 (Quinté+) must appear in event_races with a Quinté+ ticket
+    c3_ev = next((r for r in summary.event_races if r.race_id == f"{date_iso}_R1_C3"), None)
+    assert c3_ev is not None
+    assert any(t.bet_type == "E_QUINTE_PLUS" for t in c3_ev.recommendation.event_tickets)
+    # C4 has no cote_matin (only cote_live) -> routed cleanly to awaiting_odds_races
+    c4_wait = next((r for r in summary.awaiting_odds_races if r.race_id == f"{date_iso}_R1_C4"), None)
+    assert c4_wait is not None
+    assert c4_wait.has_morning_odds is False
+    assert len(c4_wait.top_runners) == 3
+    assert c4_wait.heure_depart is not None and ":" in c4_wait.heure_depart
+
+
+

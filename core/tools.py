@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date, datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -41,6 +42,8 @@ from core.models.simulator import RaceSimulator
 from core.models.stage1 import Stage1Model
 from core.models.stage2 import Stage2Calibrator
 from core.schemas import (
+    DailyRaceDigest,
+    DailySummaryReport,
     FactorImpact,
     RaceMeta,
     RaceReport,
@@ -57,6 +60,7 @@ DEFAULT_HISTORY_DIR: Path = Path("data/parquet")
 DEFAULT_BACKTEST_REPORT_PATH: Path = Path("artifacts/backtest_nov2026.json")
 
 _VALID_MODES: frozenset[str] = frozenset({"PREPARATION", "PRE_DEPART"})
+_PARIS_TZ = ZoneInfo("Europe/Paris")
 _HISTORY_COLS: tuple[str, ...] = (
     "race_id",
     "date",
@@ -724,6 +728,255 @@ def analyze_race(
         runners=runners_out,
         bet_candidates=candidates,
         recommendation=recommendation,
+    )
+
+
+def _format_heure_depart(raw_val: Any) -> str | None:
+    if raw_val is None:
+        return None
+    if isinstance(raw_val, (int, float)):
+        fval = float(raw_val)
+        if not math.isfinite(fval) or fval <= 0.0:
+            return None
+        ts_sec = fval / 1000.0 if fval > 1e11 else fval
+        try:
+            return datetime.fromtimestamp(ts_sec, tz=_PARIS_TZ).strftime("%H:%M")
+        except (OverflowError, OSError, ValueError):
+            return None
+    text = str(raw_val).strip()
+    return text or None
+
+
+def scan_day_races(
+    date_iso: str,
+    *,
+    budget_eur: float = DEFAULT_BUDGET_EUR,
+    disciplines: tuple[str, ...] = DISCIPLINES,
+    artifacts_dir: Path = DEFAULT_ARTIFACTS_DIR,
+    history_dir: Path | None = DEFAULT_HISTORY_DIR,
+    client: PMUOnlineClient | None = None,
+    n_draws: int = 5_000,
+    progress_callback: Callable[[int, int, str], None] | None = None,
+) -> DailySummaryReport:
+    """Scan all FRA ATTELE/PLAT races for ``date_iso`` strictly in PREPARATION mode.
+
+    Loads prior Parquet history and trained discipline artifacts once, skips TreeSHAP
+    attributions, and isolates per-race errors cleanly so the daily overview never aborts.
+    """
+    date_clean = str(date_iso).strip()
+    date_str = _date_iso_to_pmu(date_clean)
+    pmu = _get_client(client)
+
+    races = list_races(date_clean, disciplines=disciplines, client=pmu, use_cache=True)
+    n_total = len(races)
+
+    # Pre-load prior history & PREPARATION model bundles once across all races
+    history_df = _load_prior_history(history_dir, date_clean)
+    bundles: dict[str, tuple[Stage1Model, Stage2Calibrator, float, BetDecisionEngine]] = {}
+    for disc in {str(r.get("discipline", "")).strip().upper() for r in races}:
+        if disc not in DISCIPLINES:
+            continue
+        try:
+            bundles[disc] = _load_discipline_artifacts(
+                discipline=disc,
+                mode="PREPARATION",
+                artifacts_dir=Path(artifacts_dir),
+            )
+        except FileNotFoundError:
+            continue
+
+    opportunities: list[DailyRaceDigest] = []
+    pleasure_plays: list[DailyRaceDigest] = []
+    avoid_races: list[DailyRaceDigest] = []
+    awaiting_odds_races: list[DailyRaceDigest] = []
+    event_races: list[DailyRaceDigest] = []
+    failed_race_ids: list[str] = []
+    n_scanned = 0
+
+    for idx, base_race in enumerate(races, start=1):
+        rid = str(base_race.get("race_id") or f"{date_clean}_R{base_race.get('reunion')}_C{base_race.get('course')}")
+        reunion_num = int(base_race["reunion"])
+        course_num = int(base_race["course"])
+        hippodrome = _safe_str(base_race.get("hippodrome"), default="INCONNU")
+        disc = str(base_race.get("discipline", "")).strip().upper()
+
+        if progress_callback is not None:
+            progress_callback(idx, n_total, f"R{reunion_num}C{course_num} — {hippodrome} ({disc})")
+
+        bundle = bundles.get(disc)
+        if bundle is None:
+            failed_race_ids.append(rid)
+            continue
+
+        stage1, stage2, stern_lambda, decision_engine = bundle
+        try:
+            race_meta = dict(base_race)
+            raw_course = pmu.get_course(date_str, reunion_num, course_num, use_cache=True)
+            _merge_course_details(race_meta, raw_course)
+
+            raw_parts = pmu.get_participants(
+                date_str,
+                reunion_num,
+                course_num,
+                use_cache=True,
+                save_snapshot=False,
+            )
+            part_rows = parse_participants(raw_parts, race_meta)
+            if len(part_rows) < 2:
+                failed_race_ids.append(rid)
+                continue
+
+            raw_perfs = pmu.get_performances_detaillees(
+                date_str, reunion_num, course_num, use_cache=True
+            )
+            perf_rows = parse_performances_detaillees(raw_perfs, rid)
+
+            participants_df = pd.DataFrame(part_rows)
+            # Strictly isolate PREPARATION mode from live odds
+            participants_df["cote_live"] = np.nan
+            past_perfs_df = pd.DataFrame(perf_rows) if perf_rows else None
+
+            common_df = build_common_features(
+                participants_df, past_perfs_df, history_df=history_df
+            )
+            if disc == "ATTELE":
+                feat_df, _ = build_attele_features(
+                    common_df, past_perfs_df, history_df=history_df
+                )
+            else:
+                feat_df, _ = build_plat_features(common_df, past_perfs_df)
+
+            feat_df = feat_df.copy()
+            feat_df["stage1_score"] = stage1.predict_scores(feat_df)
+            scored_df = stage2.predict_probabilities(feat_df, mode="PREPARATION")
+
+            eval_df = scored_df.copy()
+            eval_df["p_active"] = pd.to_numeric(eval_df["p_fondamentale"], errors="coerce")
+            cote_mat_series = pd.to_numeric(eval_df.get("cote_matin", np.nan), errors="coerce")
+            eval_df["cote_active"] = cote_mat_series
+            eval_df["cote_live"] = np.nan
+
+            has_morning_odds = bool(
+                np.any(np.isfinite(cote_mat_series.to_numpy(dtype=np.float64)) & (cote_mat_series.to_numpy(dtype=np.float64) > 1.0))
+            )
+
+            win_probs = {
+                int(r.num_pmu): float(r.p_active)
+                for r in eval_df.itertuples(index=False)
+                if np.isfinite(r.p_active) and float(r.p_active) >= 0.0
+            }
+            if len(win_probs) < 2 or sum(win_probs.values()) <= 0.0:
+                failed_race_ids.append(rid)
+                continue
+
+            sim = RaceSimulator(win_probs, stern_lambda=stern_lambda, n_draws=int(n_draws), seed=42)
+            nb_partants = len(scored_df)
+            is_quinte = bool(race_meta.get("is_quinte", False))
+            is_pick5 = bool(race_meta.get("is_pick5", False))
+            entropy_norm, readability_score = _compute_entropy_readability(list(win_probs.values()))
+
+            eval_meta = {
+                "race_id": rid,
+                "date": date_clean,
+                "nb_partants": nb_partants,
+                "is_quinte": is_quinte,
+                "is_pick5": is_pick5,
+                "mode": "PREPARATION",
+                "readability_score": readability_score,
+            }
+            _, recommendation = decision_engine.evaluate_race(
+                eval_meta, eval_df, sim, budget_eur=float(budget_eur)
+            )
+
+            # Top 3 pure-sport runners for concise daily display
+            ranked_rows = sorted(
+                scored_df.to_dict(orient="records"),
+                key=lambda row: (-(_safe_opt_float(row.get("p_fondamentale")) or 0.0), int(row["num_pmu"])),
+            )
+            top_runners = []
+            for row in ranked_rows[:3]:
+                raw_alerts = row.get("alerts")
+                alert_labels = []
+                if isinstance(raw_alerts, list):
+                    for al in raw_alerts:
+                        if isinstance(al, dict):
+                            code = str(al.get("code") or "")
+                            if code in {"HAUSSE_COTE_30PCT", "CHUTE_COTE_30PCT"}:
+                                continue
+                            alert_labels.append(str(al.get("label") or code))
+                top_runners.append(
+                    {
+                        "num_pmu": int(row["num_pmu"]),
+                        "nom": _safe_str(row.get("nom"), default=f"N°{int(row['num_pmu'])}"),
+                        "p_fondamentale": round(float(_safe_opt_float(row.get("p_fondamentale")) or 0.0), 4),
+                        "cote_matin": _safe_opt_float(row.get("cote_matin")),
+                        "alerts": alert_labels,
+                    }
+                )
+
+            digest = DailyRaceDigest(
+                race_id=rid,
+                date=date_clean,
+                reunion=reunion_num,
+                course=course_num,
+                hippodrome=_safe_str(race_meta.get("hippodrome"), default=hippodrome),
+                discipline=disc,  # type: ignore[arg-type]
+                distance=_safe_int(race_meta.get("distance"), default=0),
+                nb_partants=nb_partants,
+                heure_depart=_format_heure_depart(race_meta.get("heure_depart")),
+                is_quinte=is_quinte,
+                is_pick5=is_pick5,
+                readability_score=readability_score,
+                entropy_norm=entropy_norm,
+                has_morning_odds=has_morning_odds,
+                top_runners=top_runners,
+                recommendation=recommendation,
+            )
+            n_scanned += 1
+
+            if not has_morning_odds:
+                awaiting_odds_races.append(digest)
+            elif recommendation.tier == "OPPORTUNITE" and recommendation.bet_type != "NO_BET":
+                opportunities.append(digest)
+            elif recommendation.tier == "TICKET_PLAISIR" and recommendation.pleasure_ticket is not None:
+                pleasure_plays.append(digest)
+            else:
+                avoid_races.append(digest)
+
+            if recommendation.event_tickets:
+                event_races.append(digest)
+        except Exception:
+            failed_race_ids.append(rid)
+
+    opportunities.sort(
+        key=lambda d: (-d.recommendation.expected_roi, -d.readability_score, d.reunion, d.course)
+    )
+    pleasure_plays.sort(
+        key=lambda d: (
+            -d.readability_score,
+            -(d.recommendation.pleasure_ticket.expected_roi if d.recommendation.pleasure_ticket else -999.0),
+            d.reunion,
+            d.course,
+        )
+    )
+    event_races.sort(key=lambda d: (d.reunion, d.course))
+    awaiting_odds_races.sort(key=lambda d: (-d.readability_score, d.reunion, d.course))
+    avoid_races.sort(key=lambda d: (d.reunion, d.course))
+
+    return DailySummaryReport(
+        date=date_clean,
+        mode="PREPARATION",
+        budget_eur=float(budget_eur),
+        timestamp_utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        n_races_total=n_total,
+        n_races_scanned=n_scanned,
+        n_races_failed=len(failed_race_ids),
+        failed_race_ids=failed_race_ids,
+        opportunities=opportunities,
+        pleasure_plays=pleasure_plays,
+        avoid_races=avoid_races,
+        awaiting_odds_races=awaiting_odds_races,
+        event_races=event_races,
     )
 
 

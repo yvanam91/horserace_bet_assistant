@@ -1,6 +1,6 @@
 """Pydantic v2 schemas for RaceReport, tool contracts, and backtest summaries."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -203,3 +203,43 @@ class BacktestSummary(BaseModel):
     metrics_by_discipline: dict[str, dict[str, float]] = Field(default_factory=dict)
     slippage_stress_tests: dict[str, dict[str, float]] = Field(default_factory=dict)
     mode: Mode | None = None
+
+
+class DailyRaceDigest(BaseModel):
+    """Compact PREPARATION-mode summary for one race in the daily programme scan."""
+
+    race_id: str
+    date: str
+    reunion: int
+    course: int
+    hippodrome: str
+    discipline: Discipline
+    distance: int
+    nb_partants: int
+    heure_depart: str | None = None
+    is_quinte: bool = False
+    is_pick5: bool = False
+    readability_score: float = 0.0
+    entropy_norm: float = 1.0
+    has_morning_odds: bool = True
+    top_runners: list[dict[str, Any]] = Field(default_factory=list)
+    recommendation: Recommendation
+
+
+class DailySummaryReport(BaseModel):
+    """Consolidated daily PREPARATION-mode scan grouping opportunities, pleasure plays, and events."""
+
+    date: str
+    mode: Mode = "PREPARATION"
+    budget_eur: float
+    timestamp_utc: str
+    n_races_total: int
+    n_races_scanned: int
+    n_races_failed: int = 0
+    failed_race_ids: list[str] = Field(default_factory=list)
+    opportunities: list[DailyRaceDigest] = Field(default_factory=list)
+    pleasure_plays: list[DailyRaceDigest] = Field(default_factory=list)
+    avoid_races: list[DailyRaceDigest] = Field(default_factory=list)
+    awaiting_odds_races: list[DailyRaceDigest] = Field(default_factory=list)
+    event_races: list[DailyRaceDigest] = Field(default_factory=list)
+
