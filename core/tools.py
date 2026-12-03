@@ -756,18 +756,32 @@ def scan_day_races(
     history_dir: Path | None = DEFAULT_HISTORY_DIR,
     client: PMUOnlineClient | None = None,
     n_draws: int = 5_000,
+    refresh_programme: bool = False,
     progress_callback: Callable[[int, int, str], None] | None = None,
 ) -> DailySummaryReport:
     """Scan all FRA ATTELE/PLAT races for ``date_iso`` strictly in PREPARATION mode.
 
     Loads prior Parquet history and trained discipline artifacts once, skips TreeSHAP
     attributions, and isolates per-race errors cleanly so the daily overview never aborts.
+    When ``refresh_programme=True``, bypasses stale intraday cache reads for programme and
+    participants (updating the cache on disk) while keeping immutable past performances cached.
     """
     date_clean = str(date_iso).strip()
     date_str = _date_iso_to_pmu(date_clean)
     pmu = _get_client(client)
 
-    races = list_races(date_clean, disciplines=disciplines, client=pmu, use_cache=True)
+    raw_prog = pmu.get_programme(date_str, use_cache=True, force_refresh=bool(refresh_programme))
+    if raw_prog is None and getattr(pmu, "last_request_failed", False):
+        raise RuntimeError(
+            f"Impossible de récupérer le programme PMU.fr pour le {date_clean} (erreur réseau)."
+        )
+    allowed = {str(d).strip().upper() for d in disciplines}
+    races = [
+        r
+        for r in parse_programme(raw_prog, date_iso=date_clean, finished_only=False)
+        if str(r.get("discipline", "")).upper() in allowed
+    ]
+    races.sort(key=lambda r: (int(r.get("reunion", 0)), int(r.get("course", 0))))
     n_total = len(races)
 
     # Pre-load prior history & PREPARATION model bundles once across all races
@@ -782,7 +796,7 @@ def scan_day_races(
                 mode="PREPARATION",
                 artifacts_dir=Path(artifacts_dir),
             )
-        except FileNotFoundError:
+        except (FileNotFoundError, OSError, ValueError, KeyError):
             continue
 
     opportunities: list[DailyRaceDigest] = []
@@ -820,6 +834,7 @@ def scan_day_races(
                 course_num,
                 use_cache=True,
                 save_snapshot=False,
+                force_refresh=bool(refresh_programme),
             )
             part_rows = parse_participants(raw_parts, race_meta)
             if len(part_rows) < 2:
@@ -852,13 +867,17 @@ def scan_day_races(
 
             eval_df = scored_df.copy()
             eval_df["p_active"] = pd.to_numeric(eval_df["p_fondamentale"], errors="coerce")
-            cote_mat_series = pd.to_numeric(eval_df.get("cote_matin", np.nan), errors="coerce")
+            cote_mat_raw = (
+                eval_df["cote_matin"]
+                if "cote_matin" in eval_df.columns
+                else pd.Series(np.nan, index=eval_df.index)
+            )
+            cote_mat_series = pd.to_numeric(cote_mat_raw, errors="coerce")
             eval_df["cote_active"] = cote_mat_series
             eval_df["cote_live"] = np.nan
 
-            has_morning_odds = bool(
-                np.any(np.isfinite(cote_mat_series.to_numpy(dtype=np.float64)) & (cote_mat_series.to_numpy(dtype=np.float64) > 1.0))
-            )
+            cote_mat_arr = cote_mat_series.to_numpy(dtype=np.float64)
+            has_morning_odds = bool(np.any(np.isfinite(cote_mat_arr) & (cote_mat_arr > 1.0)))
 
             win_probs = {
                 int(r.num_pmu): float(r.p_active)

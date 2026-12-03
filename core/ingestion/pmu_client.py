@@ -55,12 +55,15 @@ class PMUOnlineClient:
             self.session = session
         self.last_request_failed: bool = False
 
-    def get_programme(self, date_str: str, use_cache: bool = True) -> dict | None:
+    def get_programme(
+        self, date_str: str, use_cache: bool = True, force_refresh: bool = False
+    ) -> dict | None:
         """Fetch daily race programme for ``date_str`` (``ddmmyyyy``)."""
         return self._get_json(
             endpoint=f"/programme/{date_str}",
             cache_key=f"programme_{date_str}",
             use_cache=use_cache,
+            force_refresh=force_refresh,
         )
 
     def get_course(
@@ -80,6 +83,7 @@ class PMUOnlineClient:
         course: int,
         use_cache: bool = True,
         save_snapshot: bool = False,
+        force_refresh: bool = False,
     ) -> dict | None:
         """Fetch race participants and online (INTERNET) odds; optionally persist a UTC-timestamped live snapshot."""
         snapshot_prefix = f"{date_str}_R{reunion}_C{course}" if save_snapshot else None
@@ -88,6 +92,7 @@ class PMUOnlineClient:
             cache_key=f"participants_internet_{date_str}_R{reunion}_C{course}",
             use_cache=use_cache,
             snapshot_prefix=snapshot_prefix,
+            force_refresh=force_refresh,
         )
 
     def get_performances_detaillees(
@@ -116,9 +121,10 @@ class PMUOnlineClient:
         cache_key: str,
         use_cache: bool = True,
         snapshot_prefix: str | None = None,
+        force_refresh: bool = False,
     ) -> Any | None:
         cache_path = self.cache_dir / f"{cache_key}.json"
-        if use_cache and cache_path.exists():
+        if use_cache and not force_refresh and cache_path.exists():
             with cache_path.open("r", encoding="utf-8") as fh:
                 data = json.load(fh)
             if snapshot_prefix is not None and data is not None:

@@ -457,11 +457,11 @@ def _serialize_daily_digest(d: DailyRaceDigest) -> dict[str, Any]:
         "is_pick5": d.is_pick5,
         "lisibilite_pct": round(d.readability_score * 100.0, 1),
         "has_morning_odds": d.has_morning_odds,
-        "tier": rec.tier,
+        "tier": "EN_ATTENTE_COTES" if not d.has_morning_odds else rec.tier,
         "top_sportifs": [
             {
-                "num_pmu": r["num_pmu"],
-                "nom": r["nom"],
+                "num_pmu": r.get("num_pmu"),
+                "nom": r.get("nom", ""),
                 "p_sportive_pct": round(float(r.get("p_fondamentale", 0.0)) * 100.0, 1),
                 "cote_matin": r.get("cote_matin"),
                 "alertes": r.get("alerts") or [],

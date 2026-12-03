@@ -551,7 +551,7 @@ def _render_daily_ai_panel(
                 daily_ai_cache[summary_key] = {"status": "ok", "content": text}
             except MissingApiKeyError as exc:
                 daily_ai_cache[summary_key] = {"status": "missing_key", "content": str(exc)}
-            except RaceAnalystError as exc:
+            except (RaceAnalystError, Exception) as exc:
                 daily_ai_cache[summary_key] = {"status": "error", "content": str(exc)}
 
     cached = daily_ai_cache.get(summary_key) or {}
@@ -621,6 +621,7 @@ def _render_tab_synthese() -> None:
                 disciplines=DISCIPLINES,
                 artifacts_dir=DEFAULT_ARTIFACTS_DIR,
                 n_draws=5_000,
+                refresh_programme=True,
                 progress_callback=_on_progress,
             )
             summary_cache[summary_key] = summary
@@ -657,6 +658,10 @@ def _render_tab_synthese() -> None:
             f"{summary.n_races_failed} course(s) ignorée(s) lors du scan "
             f"({', '.join(summary.failed_race_ids[:5])})."
         )
+
+    if summary.n_races_scanned == 0:
+        st.warning("Aucune course n'a pu être analysée pour aujourd'hui.")
+        return
 
     st.divider()
     _render_daily_ai_panel(summary, summary_key=summary_key, force_refresh=fresh_scan)
@@ -820,11 +825,10 @@ def _render_tab_analyse() -> None:
             prefill_reunion = None
             prefill_course = None
 
+    st.session_state.setdefault("analyse_date_input", date.today())
     col_d, col_r, col_c = st.columns([1.1, 1.4, 2.0])
     with col_d:
-        selected_date = st.date_input(
-            "Date du programme", value=date.today(), key="analyse_date_input"
-        )
+        selected_date = st.date_input("Date du programme", key="analyse_date_input")
     date_iso = selected_date.isoformat()
 
     try:

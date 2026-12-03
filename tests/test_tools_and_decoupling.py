@@ -1200,5 +1200,114 @@ def test_streamlit_has_daily_summary_as_first_tab_without_date_picker_or_live_mo
     assert "prefill_race" in src
 
 
+def test_scan_day_races_refresh_programme_updates_stale_morning_odds_cache(tmp_path):
+    from core.betting.decision import ALL_BET_TYPES, BetDecisionEngine
+    from core.betting.payout_estimator import OnlinePayoutEstimator
+    from core.llm.race_analyst import build_daily_context_payload
+    from core.tools import scan_day_races
+
+    date_iso = "2026-12-03"
+    date_str = "03122026"
+    models_dir = tmp_path / "models"
+    _build_synthetic_attele_artifacts(models_dir)
+    eng = BetDecisionEngine(
+        "ATTELE",
+        OnlinePayoutEstimator.default_fallback("ATTELE"),
+        ev_margins={bt: 0.15 for bt in ALL_BET_TYPES},
+        min_p_hit={bt: 0.15 for bt in ALL_BET_TYPES},
+        disabled_bet_types={"E_QUINTE_PLUS", "SUPER_PICK_5", "E_COUPLE_GAGNANT", "E_DEUX_SUR_QUATRE"},
+    )
+    eng.save(models_dir / "attele" / "decision_engine.json")
+
+    programme_payload = {
+        "programme": {
+            "reunions": [
+                {
+                    "numOfficiel": 1,
+                    "pays": {"code": "FRA"},
+                    "hippodrome": {"libelleCourt": "VINCENNES"},
+                    "courses": [
+                        {
+                            "numOrdre": 1,
+                            "discipline": "ATTELE",
+                            "statut": "A_PARTIR",
+                            "distance": 2700,
+                            "nombreDeclaresPartants": 8,
+                            "paris": [{"typePari": "E_SIMPLE_GAGNANT"}],
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+
+    def _parts_payload(with_morning_odds: bool) -> dict[str, Any]:
+        rows = []
+        for i in range(1, 9):
+            row: dict[str, Any] = {
+                "numPmu": i,
+                "nom": f"H_{i}",
+                "statut": "PARTANT",
+                "age": 6,
+                "sexe": "HONGRE",
+                "driver": f"DRV_{i}",
+                "entraineur": f"TRN_{i}",
+                "musique": "1a1a1a" if i == 1 else "6a7a8a",
+                "deferre": "DEFERRE_ANTERIEURS_POSTERIEURS" if i == 1 else "FERRE",
+                "avisEntraineur": "NEUTRE",
+                "handicapDistance": 2700,
+                "gainsParticipant": {"gainsCarriere": 150000 if i == 1 else 15000, "gainsAnneeEnCours": 40000 if i == 1 else 3000},
+                "nombreCourses": 20,
+                "nombreVictoires": 8 if i == 1 else 1,
+                "nombrePlaces": 14 if i == 1 else 4,
+            }
+            if with_morning_odds:
+                row["dernierRapportReference"] = {"rapport": 20.0 if i == 1 else float(3 + i)}
+            rows.append(row)
+        return {"participants": rows}
+
+    routes: dict[str, Any] = {
+        f"/programme/{date_str}": programme_payload,
+        f"/programme/{date_str}/R1/C1": {"typePiste": "MACHEFER", "corde": "CORDE_GAUCHE"},
+        f"/programme/{date_str}/R1/C1/participants?specialisation=INTERNET": _parts_payload(False),
+        f"/programme/{date_str}/R1/C1/performances-detaillees/pretty": {"participants": []},
+    }
+    session = _MockPMUSession(routes)
+    client = PMUOnlineClient(
+        cache_dir=tmp_path / "cache",
+        snapshot_dir=tmp_path / "snapshots",
+        sleep_range=(0.0, 0.0),
+        session=session,  # type: ignore[arg-type]
+    )
+
+    # First scan early morning: no morning odds -> awaiting_odds_races & cached on disk
+    s1 = scan_day_races(
+        date_iso,
+        disciplines=("ATTELE",),
+        artifacts_dir=models_dir,
+        history_dir=tmp_path / "nonexistent",
+        client=client,
+        n_draws=2000,
+    )
+    assert len(s1.awaiting_odds_races) == 1
+    ctx1 = build_daily_context_payload(s1)
+    assert ctx1["en_attente_cotes_matin"][0]["tier"] == "EN_ATTENTE_COTES"
+
+    # Later morning: PMU publishes morning odds -> refresh_programme=True must bypass stale cache
+    routes[f"/programme/{date_str}/R1/C1/participants?specialisation=INTERNET"] = _parts_payload(True)
+    s2 = scan_day_races(
+        date_iso,
+        disciplines=("ATTELE",),
+        artifacts_dir=models_dir,
+        history_dir=tmp_path / "nonexistent",
+        client=client,
+        n_draws=2000,
+        refresh_programme=True,
+    )
+    assert len(s2.awaiting_odds_races) == 0
+    assert len(s2.opportunities) == 1
+
+
+
 
 
