@@ -32,9 +32,16 @@ from core.llm.race_analyst import (
     MissingApiKeyError,
     RaceAnalystError,
     chat_about_race,
+    generate_daily_briefing,
     generate_race_briefing,
 )
-from core.schemas import BetCandidate, RaceReport, SuggestedTicket
+from core.schemas import (
+    BetCandidate,
+    DailyRaceDigest,
+    DailySummaryReport,
+    RaceReport,
+    SuggestedTicket,
+)
 from core.tools import (
     DEFAULT_ARTIFACTS_DIR,
     DEFAULT_BACKTEST_REPORT_PATH,
@@ -45,6 +52,7 @@ from core.tools import (
     list_races,
     load_backtest_report,
     load_race_sim_params,
+    scan_day_races,
     simulate_ticket,
 )
 
@@ -508,6 +516,285 @@ def _render_ticket_simulator_section(report: RaceReport) -> None:
         st.dataframe(pd.DataFrame(bd_rows), hide_index=True, width="stretch")
 
 
+def _format_top_sportifs(top_runners: list[dict[str, Any]]) -> str:
+    if not top_runners:
+        return "—"
+    parts = []
+    for r in top_runners:
+        pct = float(r.get("p_fondamentale", 0.0)) * 100.0
+        parts.append(f"N°{r['num_pmu']} {r['nom']} ({pct:.0f} %)")
+    return " · ".join(parts)
+
+
+def _render_daily_ai_panel(
+    summary: DailySummaryReport,
+    summary_key: tuple[str, float],
+    force_refresh: bool,
+) -> None:
+    daily_ai_cache: dict[tuple[str, float], dict[str, str]] = st.session_state.setdefault(
+        "daily_briefing_cache", {}
+    )
+    hdr_col, btn_col = st.columns([4.5, 1.2])
+    with hdr_col:
+        st.markdown(f"#### 🤖 Synthèse IA du jour (`{DEFAULT_GEMINI_MODEL}`)")
+    with btn_col:
+        regen_clicked = st.button(
+            "🔄 Régénérer la synthèse",
+            key=f"regen_daily_ai_{summary.date}",
+            width="stretch",
+        )
+
+    if force_refresh or regen_clicked or summary_key not in daily_ai_cache:
+        with st.spinner(f"Rédaction de la synthèse matinale ({DEFAULT_GEMINI_MODEL})..."):
+            try:
+                text = generate_daily_briefing(summary)
+                daily_ai_cache[summary_key] = {"status": "ok", "content": text}
+            except MissingApiKeyError as exc:
+                daily_ai_cache[summary_key] = {"status": "missing_key", "content": str(exc)}
+            except RaceAnalystError as exc:
+                daily_ai_cache[summary_key] = {"status": "error", "content": str(exc)}
+
+    cached = daily_ai_cache.get(summary_key) or {}
+    status = cached.get("status", "error")
+    content = cached.get("content", "")
+    if status == "missing_key":
+        st.info(
+            "Clé API Gemini non configurée : ajoutez `GEMINI_API_KEY=...` dans `.env` "
+            "pour activer la synthèse conversationnelle du jour."
+        )
+    elif status == "error":
+        st.warning(content or "Synthèse IA momentanément indisponible.")
+    else:
+        with st.container(border=True):
+            st.markdown(content)
+
+
+def _render_tab_synthese() -> None:
+    today_iso = date.today().isoformat()
+    st.caption(
+        f"Préparation du programme français du **{today_iso}** (Attelé & Plat) — "
+        "mode **Préparation (sportif pur)** avant d'approfondir course par course."
+    )
+
+    model_status = get_model_status(DEFAULT_ARTIFACTS_DIR)
+    missing_discs = [d for d, ok in model_status.items() if not ok]
+    if missing_discs:
+        st.warning(f"Modèles entraînés absents pour : **{', '.join(missing_discs)}**.")
+
+    c_bud, c_btn = st.columns([1.2, 2.0])
+    with c_bud:
+        budget_eur = float(
+            st.number_input(
+                "Budget / course (€)",
+                min_value=1.0,
+                max_value=500.0,
+                value=float(DEFAULT_BUDGET_EUR),
+                step=1.0,
+                key="synthese_budget_eur",
+            )
+        )
+    with c_btn:
+        st.write("")
+        scan_clicked = st.button(
+            "🔍 Scanner les courses du jour",
+            type="primary",
+            width="stretch",
+        )
+
+    summary_key = (today_iso, round(budget_eur, 2))
+    summary_cache: dict[tuple[str, float], DailySummaryReport] = st.session_state.setdefault(
+        "daily_summary_cache", {}
+    )
+
+    fresh_scan = False
+    if scan_clicked:
+        progress_bar = st.progress(0.0, text="Chargement du programme PMU.fr du jour...")
+
+        def _on_progress(cur: int, tot: int, label: str) -> None:
+            frac = min(1.0, max(0.0, cur / float(max(tot, 1))))
+            progress_bar.progress(frac, text=f"Analyse ({cur}/{tot}) : {label}")
+
+        try:
+            summary = scan_day_races(
+                today_iso,
+                budget_eur=budget_eur,
+                disciplines=DISCIPLINES,
+                artifacts_dir=DEFAULT_ARTIFACTS_DIR,
+                n_draws=5_000,
+                progress_callback=_on_progress,
+            )
+            summary_cache[summary_key] = summary
+            fresh_scan = True
+        except Exception as exc:
+            st.error(f"Impossible de scanner les courses du jour : {exc}")
+            return
+        finally:
+            progress_bar.empty()
+
+    summary = summary_cache.get(summary_key)
+    if summary is None:
+        st.info(
+            "Cliquez sur **🔍 Scanner les courses du jour** pour analyser l'ensemble des "
+            "courses françaises Attelé & Plat d'aujourd'hui en mode Préparation et repérer "
+            "en priorité les opportunités à ROI positif puis les tickets plaisir."
+        )
+        return
+
+    if summary.n_races_total == 0:
+        st.info(f"Aucune course française Attelé / Plat trouvée pour aujourd'hui ({today_iso}).")
+        return
+
+    # KPI overview row
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Courses scannées", f"{summary.n_races_scanned} / {summary.n_races_total}")
+    k2.metric("🟢 Opportunités (ROI+)", str(len(summary.opportunities)))
+    k3.metric("🟡 Tickets plaisir", str(len(summary.pleasure_plays)))
+    k4.metric("🔴 À éviter", str(len(summary.avoid_races)))
+    k5.metric("🎯 Événements Q+/SP5", str(len(summary.event_races)))
+
+    if summary.n_races_failed > 0:
+        st.caption(
+            f"{summary.n_races_failed} course(s) ignorée(s) lors du scan "
+            f"({', '.join(summary.failed_race_ids[:5])})."
+        )
+
+    st.divider()
+    _render_daily_ai_panel(summary, summary_key=summary_key, force_refresh=fresh_scan)
+
+    # Section 1: Positive-ROI Opportunities FIRST
+    st.divider()
+    st.subheader("🟢 Opportunités du jour (ROI positif)")
+    if summary.opportunities:
+        opp_rows = []
+        for d in summary.opportunities:
+            rec = d.recommendation
+            opp_rows.append(
+                {
+                    "Course": f"R{d.reunion}C{d.course}",
+                    "Heure": d.heure_depart or "—",
+                    "Hippodrome": d.hippodrome,
+                    "Discipline": d.discipline,
+                    "Lisibilité": f"{_readability_label(d.readability_score)} ({d.readability_score * 100:.0f} %)",
+                    "Pari conseillé": BET_LABELS.get(rec.bet_type, rec.bet_type),
+                    "Sélection": rec.selection_label,
+                    "Mise (€)": round(rec.ticket_cost, 2),
+                    "Proba (%)": round(rec.p_hit * 100.0, 1),
+                    "Rapport si gagnant (€)": round(rec.estimated_win_payout, 2),
+                    "ROI attendu (%)": round(rec.expected_roi * 100.0, 1),
+                }
+            )
+        st.dataframe(pd.DataFrame(opp_rows), hide_index=True, width="stretch")
+    else:
+        st.info(
+            "Aucune course ne présente d'opportunité à ROI strictement positif ce matin "
+            "(sur les cotes de référence actuelles)."
+        )
+
+    # Section 2: Pleasure Plays SECOND
+    st.divider()
+    st.subheader("🟡 Tickets plaisir du jour (courses lisibles)")
+    if summary.pleasure_plays:
+        pl_rows = []
+        for d in summary.pleasure_plays:
+            pt = d.recommendation.pleasure_ticket
+            if pt is None:
+                continue
+            pl_rows.append(
+                {
+                    "Course": f"R{d.reunion}C{d.course}",
+                    "Heure": d.heure_depart or "—",
+                    "Hippodrome": d.hippodrome,
+                    "Discipline": d.discipline,
+                    "Lisibilité": f"{_readability_label(d.readability_score)} ({d.readability_score * 100:.0f} %)",
+                    "Pari plaisir": BET_LABELS.get(pt.bet_type, pt.bet_type),
+                    "Sélection": pt.selection_label,
+                    "Mise réduite (€)": round(pt.ticket_cost, 2),
+                    "Proba (%)": round(pt.p_hit * 100.0, 1),
+                    "Rapport si gagnant (€)": round(pt.estimated_win_payout, 2),
+                    "ROI attendu (%)": round(pt.expected_roi * 100.0, 1),
+                }
+            )
+        st.dataframe(pd.DataFrame(pl_rows), hide_index=True, width="stretch")
+    else:
+        st.caption("Aucun ticket plaisir qualifié sur les cotes matin actuelles.")
+
+    # Section 3: Event races (Quinté+ / Super Pick 5)
+    if summary.event_races:
+        st.divider()
+        st.subheader("🎯 Événements du jour (Quinté+ & Super Pick 5)")
+        ev_rows = []
+        for d in summary.event_races:
+            for et in d.recommendation.event_tickets:
+                ev_rows.append(
+                    {
+                        "Course": f"R{d.reunion}C{d.course}",
+                        "Heure": d.heure_depart or "—",
+                        "Hippodrome": d.hippodrome,
+                        "Discipline": d.discipline,
+                        "Verdict course": d.recommendation.tier,
+                        "Pari événement": BET_LABELS.get(et.bet_type, et.bet_type),
+                        "Sélection": et.selection_label,
+                        "Coût (€)": round(et.ticket_cost, 2),
+                        "Proba (%)": round(et.p_hit * 100.0, 1),
+                        "Rapport si gagnant (€)": round(et.estimated_win_payout, 2),
+                        "ROI attendu (%)": round(et.expected_roi * 100.0, 1),
+                    }
+                )
+        st.dataframe(pd.DataFrame(ev_rows), hide_index=True, width="stretch")
+
+    # Section 4: Races awaiting morning odds (pure sport Top 3)
+    if summary.awaiting_odds_races:
+        st.divider()
+        st.subheader("⏳ En attente de cotes matin (classement sportif pur)")
+        wait_rows = [
+            {
+                "Course": f"R{d.reunion}C{d.course}",
+                "Heure": d.heure_depart or "—",
+                "Hippodrome": d.hippodrome,
+                "Discipline": d.discipline,
+                "Lisibilité": f"{_readability_label(d.readability_score)} ({d.readability_score * 100:.0f} %)",
+                "Top 3 sportif (p_fondamentale)": _format_top_sportifs(d.top_runners),
+            }
+            for d in summary.awaiting_odds_races
+        ]
+        st.dataframe(pd.DataFrame(wait_rows), hide_index=True, width="stretch")
+
+    # Deep-dive shortcut into Tab 2 ("Analyse de Course")
+    all_selectable: list[DailyRaceDigest] = (
+        list(summary.opportunities)
+        + list(summary.pleasure_plays)
+        + [d for d in summary.event_races if d.race_id not in {x.race_id for x in summary.opportunities + summary.pleasure_plays}]
+        + list(summary.awaiting_odds_races)
+        + [d for d in summary.avoid_races if d.race_id not in {x.race_id for x in summary.event_races}]
+    )
+    if all_selectable:
+        st.divider()
+        st.markdown("**🔎 Approfondir une course dans l'onglet « Analyse de Course »**")
+        dd_col, dd_btn = st.columns([4.0, 1.6])
+        with dd_col:
+            selected_digest = st.selectbox(
+                "Course à ouvrir en détail",
+                options=all_selectable,
+                format_func=lambda d: (
+                    f"{'🟢' if d.recommendation.tier == 'OPPORTUNITE' else ('🟡' if d.recommendation.tier == 'TICKET_PLAISIR' else ('⏳' if not d.has_morning_odds else '🔴'))} "
+                    f"R{d.reunion}C{d.course} — {d.hippodrome} ({d.discipline}, {d.heure_depart or '—'})"
+                ),
+                key="synthese_deep_dive_select",
+                label_visibility="collapsed",
+            )
+        with dd_btn:
+            if st.button("Pré-sélectionner cette course", width="stretch"):
+                st.session_state["prefill_race"] = {
+                    "date_iso": summary.date,
+                    "reunion": int(selected_digest.reunion),
+                    "course": int(selected_digest.course),
+                }
+                st.toast(
+                    f"R{selected_digest.reunion}C{selected_digest.course} ({selected_digest.hippodrome}) "
+                    "pré-sélectionnée ! Ouvrez l'onglet « 🔍 Analyse de Course »."
+                )
+
+
 def _render_tab_analyse() -> None:
     model_status = get_model_status(DEFAULT_ARTIFACTS_DIR)
     missing_discs = [d for d, ok in model_status.items() if not ok]
@@ -521,9 +808,23 @@ def _render_tab_analyse() -> None:
             "```"
         )
 
+    prefill = st.session_state.pop("prefill_race", None)
+    prefill_reunion: int | None = None
+    prefill_course: int | None = None
+    if isinstance(prefill, dict):
+        try:
+            st.session_state["analyse_date_input"] = date.fromisoformat(str(prefill["date_iso"]))
+            prefill_reunion = int(prefill["reunion"])
+            prefill_course = int(prefill["course"])
+        except Exception:
+            prefill_reunion = None
+            prefill_course = None
+
     col_d, col_r, col_c = st.columns([1.1, 1.4, 2.0])
     with col_d:
-        selected_date = st.date_input("Date du programme", value=date.today())
+        selected_date = st.date_input(
+            "Date du programme", value=date.today(), key="analyse_date_input"
+        )
     date_iso = selected_date.isoformat()
 
     try:
@@ -543,16 +844,24 @@ def _render_tab_analyse() -> None:
             reunions_map[r_num] = f"R{r_num} — {r.get('hippodrome') or 'INCONNU'}"
 
     reunion_nums = sorted(reunions_map.keys())
+    if prefill_reunion is not None and prefill_reunion in reunion_nums:
+        st.session_state["analyse_reunion_select"] = prefill_reunion
+    elif st.session_state.get("analyse_reunion_select") not in reunion_nums:
+        st.session_state["analyse_reunion_select"] = reunion_nums[0]
     with col_r:
         selected_reunion = st.selectbox(
             "Réunion (FRA)",
             options=reunion_nums,
             format_func=lambda n: reunions_map[n],
+            key="analyse_reunion_select",
         )
 
     reunion_races = [r for r in races if int(r["reunion"]) == int(selected_reunion)]
+    course_map: dict[int, dict[str, Any]] = {int(r["course"]): r for r in reunion_races}
+    course_nums = sorted(course_map.keys())
 
-    def _course_label(r: dict[str, Any]) -> str:
+    def _course_label(c_num: int) -> str:
+        r = course_map[c_num]
         tags: list[str] = []
         if r.get("is_quinte"):
             tags.append("Quinté+")
@@ -563,12 +872,18 @@ def _render_tab_analyse() -> None:
         nb = r.get("nb_partants_declares") or "?"
         return f"C{r['course']} — {r['discipline']} ({dist} m, {nb} part.){tag_str}"
 
+    if prefill_course is not None and prefill_course in course_nums:
+        st.session_state["analyse_course_select"] = prefill_course
+    elif st.session_state.get("analyse_course_select") not in course_nums:
+        st.session_state["analyse_course_select"] = course_nums[0]
     with col_c:
-        selected_race = st.selectbox(
+        selected_course_num = st.selectbox(
             "Course (Attelé / Plat)",
-            options=reunion_races,
+            options=course_nums,
             format_func=_course_label,
+            key="analyse_course_select",
         )
+    selected_race = course_map[int(selected_course_num)]
 
     ctl_b, ctl_m, ctl_btn = st.columns([1.1, 1.8, 1.3])
     with ctl_b:
@@ -853,9 +1168,11 @@ def main() -> None:
     )
     st.title("🏇 PMU.fr — Moteur d'Aide à la Décision (Attelé & Plat)")
 
-    tab_analyse, tab_backtest = st.tabs(
-        ["🔍 Analyse de Course", "📊 Backtest Novembre 2026"]
+    tab_synthese, tab_analyse, tab_backtest = st.tabs(
+        ["☀️ Synthèse du jour", "🔍 Analyse de Course", "📊 Backtest Novembre 2026"]
     )
+    with tab_synthese:
+        _render_tab_synthese()
     with tab_analyse:
         _render_tab_analyse()
     with tab_backtest:

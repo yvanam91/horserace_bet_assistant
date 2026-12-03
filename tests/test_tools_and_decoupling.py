@@ -1151,4 +1151,54 @@ def test_scan_day_races_categorizes_opportunities_pleasure_events_awaiting_odds_
     assert c4_wait.heure_depart is not None and ":" in c4_wait.heure_depart
 
 
+def test_streamlit_has_daily_summary_as_first_tab_without_date_picker_or_live_mode():
+    app_path = Path("app/streamlit_app.py")
+    src = app_path.read_text(encoding="utf-8")
+    tree = ast.parse(src)
+
+    # Check main() tab order: Synthèse du jour is strictly first
+    main_fn = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "main"
+    )
+    tab_labels: list[str] = []
+    for node in ast.walk(main_fn):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "tabs"
+            and node.args
+            and isinstance(node.args[0], ast.List)
+        ):
+            for elt in node.args[0].elts:
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                    tab_labels.append(elt.value)
+    assert len(tab_labels) == 3
+    assert "synthèse" in tab_labels[0].lower()
+    assert "analyse" in tab_labels[1].lower()
+    assert "backtest" in tab_labels[2].lower()
+
+    # Check _render_tab_synthese has NO date_input and NO PRE_DEPART mode
+    synth_fn = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_render_tab_synthese"
+    )
+    synth_src = ast.get_source_segment(src, synth_fn) or ""
+    assert "date_input" not in synth_src
+    assert "PRE_DEPART" not in synth_src
+    assert "scan_day_races" in synth_src
+    assert "_render_daily_ai_panel" in synth_src
+    ai_fn = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_render_daily_ai_panel"
+    )
+    ai_src = ast.get_source_segment(src, ai_fn) or ""
+    assert "generate_daily_briefing" in ai_src
+    assert "prefill_race" in src
+
+
+
 
